@@ -67,16 +67,22 @@ def run_git(
     return proc
 
 
+def _default_commit_env() -> dict[str, str]:
+    return {
+        "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "super-rsi"),
+        "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "super-rsi@local"),
+        "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", "super-rsi"),
+        "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "super-rsi@local"),
+    }
+
+
 def run_shell_cmd(cwd: Path, cmd: str, timeout: int = 300) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        cmd,
-        cwd=str(cwd),
-        shell=True,
-        text=True,
-        capture_output=True,
-        timeout=timeout,
-        check=False,
-    )
+    try:
+        return subprocess.run(cmd, cwd=str(cwd), shell=True, text=True, capture_output=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired as exc:
+        out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+        err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        return subprocess.CompletedProcess(args=cmd, returncode=124, stdout=out, stderr=(err + f"\ncommand timed out after {timeout}s").strip())
 
 
 def state_path(run_dir: Path) -> Path:
@@ -228,13 +234,20 @@ def bootstrap_relative_improvement(
     cand_med = statistics.median(cand_samples)
     point = relative_improvement(base_med, cand_med, direction)
     rng = random.Random(seed)
-    nb = len(base_samples)
-    nc = len(cand_samples)
+    nb, nc = len(base_samples), len(cand_samples)
+    nb_mid, nb_odd = nb // 2, bool(nb & 1)
+    nc_mid, nc_odd = nc // 2, bool(nc & 1)
+    is_lower = direction == "lower"
+    choices, sort_fn = rng.choices, sorted
     gains: list[float] = []
+    append = gains.append
     for _ in range(max(100, n_boot)):
-        b_draw = [base_samples[rng.randrange(nb)] for _ in range(nb)]
-        c_draw = [cand_samples[rng.randrange(nc)] for _ in range(nc)]
-        gains.append(relative_improvement(statistics.median(b_draw), statistics.median(c_draw), direction))
+        b = sort_fn(choices(base_samples, k=nb))
+        c = sort_fn(choices(cand_samples, k=nc))
+        bm = b[nb_mid] if nb_odd else 0.5 * (b[nb_mid - 1] + b[nb_mid])
+        cm = c[nc_mid] if nc_odd else 0.5 * (c[nc_mid - 1] + c[nc_mid])
+        denom = abs(bm)
+        append(relative_improvement(bm, cm, direction) if denom <= 1e-12 else ((bm - cm) / denom if is_lower else (cm - bm) / denom))
     gains.sort()
     lo_idx = max(0, int(0.025 * len(gains)))
     hi_idx = min(len(gains) - 1, int(0.975 * len(gains)))
@@ -265,27 +278,31 @@ def _is_ignored_artifact_path(rel_path: str) -> bool:
 
 
 def collect_worktree_diff_stats(worktree: Path) -> dict[str, object]:
-    numstat = run_git(worktree, ["diff", "--numstat", "HEAD"], check=True)
+    numstat = run_git(worktree, ["diff", "--numstat", "-z", "HEAD"], check=True)
     files_changed: set[str] = set()
     loc_changed = 0
-    for line in numstat.stdout.splitlines():
-        parts = line.split("\t")
+    tokens = numstat.stdout.split("\0")
+    idx = 0
+    while idx < len(tokens):
+        entry = tokens[idx]
+        idx += 1
+        parts = entry.split("\t")
         if len(parts) < 3:
             continue
         added, deleted, filepath = parts[0], parts[1], parts[2]
+        if filepath == "" and idx + 1 < len(tokens):
+            filepath = tokens[idx + 1]
+            idx += 2
         if _is_ignored_artifact_path(filepath):
             continue
         files_changed.add(filepath)
-        if added.isdigit():
-            loc_changed += int(added)
-        if deleted.isdigit():
-            loc_changed += int(deleted)
+        loc_changed += (int(added) if added.isdigit() else 0) + (int(deleted) if deleted.isdigit() else 0)
 
-    status = run_git(worktree, ["status", "--porcelain", "--untracked-files=all"], check=True)
-    for line in status.stdout.splitlines():
-        if not line.startswith("?? "):
+    status = run_git(worktree, ["status", "--porcelain", "-z", "--untracked-files=all"], check=True)
+    for record in status.stdout.split("\0"):
+        if not record.startswith("?? "):
             continue
-        rel = line[3:].strip()
+        rel = record[3:]
         if _is_ignored_artifact_path(rel):
             continue
         files_changed.add(rel)
@@ -599,13 +616,19 @@ def cmd_promote_cut(args: argparse.Namespace) -> None:
     file_sha = hashlib.sha256(content).hexdigest()
     branches = state["branches"]
     assert isinstance(branches, dict)
+    c_env = _default_commit_env()
     for b_name, b_info in branches.items():
-        if b_name == args.branch:
+        if not isinstance(b_info, dict):
             continue
         other_wt = Path(str(b_info["worktree"]))
-        dest = other_wt / norm_rel
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes(content)
+        if b_name != args.branch:
+            dest = other_wt / norm_rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(content)
+        run_git(other_wt, ["add", "--", norm_rel])
+        if run_git(other_wt, ["diff", "--cached", "--quiet", "--", norm_rel], check=False).returncode != 0:
+            run_git(other_wt, ["commit", "--only", "-m", f"super-rsi: promote adversarial cut {norm_rel}", "--", norm_rel], env=c_env)
+            b_info["head_sha"] = run_git(other_wt, ["rev-parse", "HEAD"]).stdout.strip()
 
     frozen = state["frozen_eval"]
     assert isinstance(frozen, dict)
@@ -889,13 +912,7 @@ def cmd_apply_decision(args: argparse.Namespace) -> None:
         else:
             run_git(worktree, ["add", "-u"])
         msg = args.commit_msg or f"super-rsi(r{args.round:02d}/{branch}): accepted gain={gate['actual_gain']:.4f} rho_t={gate['rho_t']:.2f}"
-        commit_env = {
-            "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "super-rsi"),
-            "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "super-rsi@local"),
-            "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", "super-rsi"),
-            "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "super-rsi@local"),
-        }
-        run_git(worktree, ["commit", "-m", msg], env=commit_env)
+        run_git(worktree, ["commit", "-m", msg], env=_default_commit_env())
         new_sha = run_git(worktree, ["rev-parse", "HEAD"]).stdout.strip()
         b_info["head_sha"] = new_sha
         b_info["consecutive_null_steps"] = 0
