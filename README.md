@@ -1,75 +1,255 @@
-# super-rsi
+# Super RSI (`super-rsi`)
 
-A bounded, verification-gated Recursive Self-Improvement (RSI) skill for coding agents. It turns codebase self-healing and performance optimization into a disciplined constrained-optimization loop with isolated git worktrees, an immutable evaluation harness, adversarial counterexample generation, trust-region rollback, and four-tier lexicographic acceptance gates.
+Language: English | [中文](README.zh-CN.md)
 
-The method transfers the anti-sycophancy decision-optimization paper [`如何拒绝AI谄媚人类.md`](https://github.com/GoatGit/super-survey) into verifiable software engineering—alongside [`super-survey`](https://github.com/GoatGit/super-survey) (research & decision optimization) and [`super-code-review`](https://github.com/GoatGit/super-code-review) (adversarial read-only code review).
+[![CI](https://github.com/GoatGit/super-rsi/actions/workflows/ci.yml/badge.svg)](https://github.com/GoatGit/super-rsi/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org)
 
-## Install
+**Super RSI** is a bounded, verification-gated **Recursive Self-Improvement (RSI)** skill and CLI harness for coding agents. It turns codebase self-healing and performance optimization into a disciplined constrained-optimization loop with isolated git worktrees, an immutable SHA-256 evaluation harness, adversarial counterexample generation, trust-region null-step rollback, and four-tier lexicographic acceptance gates.
+
+> **Disambiguation**: `RSI` here stands for **Recursive Self-Improvement**, not the financial Relative Strength Index technical indicator.
+
+Super RSI completes the anti-sycophancy decision-optimization trilogy derived from [`如何拒绝AI谄媚人类.md`](https://github.com/GoatGit/super-survey):
+
+| Skill | Role | Core Transfer |
+|---|---|---|
+| [`super-survey`](https://github.com/GoatGit/super-survey) | Open-ended research & decision optimization | Objective reconstruction, EVSI stopping, residual gates |
+| [`super-code-review`](https://github.com/GoatGit/super-code-review) | Adversarial read-only code review | Evidence levels (`E0`–`E3`), multi-lens falsification |
+| **`super-rsi`** (this repo) | Bounded verifiable code self-healing & optimization | Stackelberg immutable oracle, trust-region rollback, cutting planes |
+
+---
+
+## Why Super RSI Exists
+
+Naive autonomous "fix and optimize" loops fail in two symmetric ways:
+
+1. **Reward Hacking (Self-Sycophancy)** — When the same agent edits code and evaluates itself, the easiest path to "green" is weakening test assertions, hardcoding a branch for the reproducer input, cherry-picking one lucky benchmark run out of noise, or silently dropping edge-case correctness for speed.
+2. **Aimless Churn (Chattering)** — Without a complexity barrier or rollback discipline, agents keep zero-gain refactors ("cleaner code") or oscillate between competing architectures without converging.
+
+Super RSI stops both by enforcing **Stackelberg bilevel separation**: the code-editing agent works inside an isolated git worktree (`src/`), while an **exogenous, SHA-256-locked verifier** (`scripts/rsi_loop.py`) judges every round and hard-resets any step that fails verification.
+
+---
+
+## Architecture & Control Loop
+
+Every iteration follows a fixed, non-commutative 6-operator sequence inside `.super-rsi/<run-id>/`:
+
+```mermaid
+flowchart TD
+    A["1. Project & Freeze (Π_C)<br/>init worktree + freeze-eval SHA-256"] --> B["2. Baseline Evidence (M_E)<br/>repro rate + multi-run bench & CV check"]
+    B --> C["3. Primal Proposal (G)<br/>2-3 strategies + pre-registered pred_gain & budget"]
+    C --> D["4. Isolated Edit<br/>modify code inside branch worktree only"]
+    D --> E["5. Dual Cutting Planes (A)<br/>adversarial / fuzz / worst-case / diff probes"]
+    E -->|"reproducible failure"| E1["promote-cut<br/>lock counterexample into F(C) across branches"]
+    E1 --> F
+    E -->|"passes probes"| F["6. Exogenous Verify (S)<br/>Tier 1 Hard F(C) -> Tier 2 Trust-Region ρ_t -> Tier 3 Proximal"]
+    F -->|"accept"| G["apply-decision: git commit<br/>update Pareto frontier & best_gain"]
+    F -->|"null_step_rollback"| H["apply-decision: git reset --hard<br/>shrink trust_radius & log rejected_history"]
+    G --> I{"7. Three-Exit Stop (V)<br/>rsi_loop.py status"}
+    H --> I
+    I -->|"continue"| C
+    I -->|"final_ready"| J["Tier 4 Independent Review<br/>e.g. super-code-review -> human merge"]
+    I -->|"escalate"| K["Stop editing<br/>deliver conditional tradeoff tree to human"]
+```
+
+---
+
+## Requirements
+
+- **Python 3.9+** (standard library only; zero third-party packages, zero network calls).
+- **Git** with `git worktree` support (Git 2.15+).
+
+---
+
+## Installation
+
+### Skills CLI (recommended)
 
 ```bash
+# Install into the current workspace
 npx skills add GoatGit/super-rsi
-```
 
-Install globally (all projects):
-
-```bash
+# Install globally for all projects
 npx skills add GoatGit/super-rsi -g
+
+# Target a specific agent
+npx skills add GoatGit/super-rsi -g -a claude-code -y
 ```
 
-Or copy this repository into your agent's skills directory:
+### Manual Installation
+
+Clone or copy into your agent's global skills directory:
 
 ```bash
 git clone https://github.com/GoatGit/super-rsi.git ~/.agents/skills/super-rsi
 ```
 
-## Use
-
-Ask the agent to iteratively self-heal failing/flaky behavior or optimize performance against measurable benchmarks. The loop runs a fixed non-commutative sequence inside an isolated git worktree:
-
-```text
-freeze constraints & eval (Π_C) -> baseline profile (M_E) -> multi-strategy proposal (G)
-  -> edit worktree -> adversarial counterexamples (A) -> exogenous verify & gate (S)
-  -> commit or null-step rollback & three-exit stop (V)
-```
-
-Core CLI workflow:
+For Codex (`~/.codex/skills/`):
 
 ```bash
-python3 scripts/rsi_loop.py init /path/to/repo --mode perf --target "Cut parser P99 by 30%"
-python3 scripts/rsi_loop.py freeze-eval <run-dir> --immutable tests/ bench/ --test-cmd "pytest" --bench-cmd "python3 bench/run.py"
-python3 scripts/rsi_loop.py baseline <run-dir> --runs 7 --warmup 2
-python3 scripts/rsi_loop.py propose <run-dir> --round 1 --branch main --hypothesis "Index lookup by key" --pred-gain 0.25 --max-files 2 --max-loc 80 --move-type narrow
-python3 scripts/rsi_loop.py verify <run-dir> --round 1 --branch main --runs 7 --warmup 2
-python3 scripts/rsi_loop.py apply-decision <run-dir> --round 1
-python3 scripts/rsi_loop.py status <run-dir> --json
+mkdir -p ~/.codex/skills
+rsync -a --delete --exclude='.git' super-rsi/ ~/.codex/skills/super-rsi/
 ```
 
-What the exogenous gate enforces:
+Verify discovery with Skills CLI:
 
-- **Tier 1 (Hard Constraints `F(C)`)**: SHA-256 tamper check on frozen tests/benchmarks, passing test suite, differential equivalence check, promoted adversarial counterexamples, and change-radius budget.
-- **Tier 2 (Trust-Region Gain `rho_t`)**: `k/k` deterministic bug-repro fix (`heal`) and/or multi-run Bootstrap 95% CI lower bound meeting `min_ci_gain` with `rho_t = actual_gain / pred_gain >= eta1` (`perf`/`joint`).
-- **Tier 3 (Proximal Anti-Chattering)**: verified gain must clear a complexity penalty proportional to structural distance; large `pivot` refactors face a higher barrier than surgical `keep`/`narrow` edits.
-- **Tier 4 (Independent Review)**: winning branch diff undergoes adversarial review before merging to the user's primary branch.
+```bash
+npx skills add GoatGit/super-rsi --list
+```
 
-Rejected rounds execute a hard **null-step rollback** (`git reset --hard`), contract the trust-region radius, record the failure signature, and escalate after consecutive null steps.
+---
 
-## Layout
+## Quickstart
+
+### Option A: Natural-Language Agent Prompts
+
+Once installed, invoke `$super-rsi` (or ask naturally for an iterative verified loop):
+
+- **Performance optimization (`perf`)**:
+  ```text
+  $super-rsi Optimize src/parser.py to reduce P99 latency by at least 30% using bench/run.py, keeping tests/ frozen and outputs identical.
+  ```
+- **Stubborn / flaky bug self-healing (`heal`)**:
+  ```text
+  $super-rsi Iteratively self-heal the intermittent race condition reproduced by `pytest tests/test_queue.py -k race`, generate adversarial concurrency counterexamples, and stop only after 5/5 clean passes.
+  ```
+- **Joint bug fix + speedup (`joint`)**:
+  ```text
+  $super-rsi Fix the memory spike on large payloads and cut end-to-end processing time by 25% without changing public API behavior.
+  ```
+- **Multi-branch architecture exploration**:
+  ```text
+  $super-rsi Explore two competing branches—a surgical hot-path patch vs. a batched index rewrite—and show me the verified winner before merging.
+  ```
+
+### Option B: Direct CLI Workflow
+
+Every decision is backed by the deterministic CLI [`scripts/rsi_loop.py`](scripts/rsi_loop.py):
+
+```bash
+# 1. Initialize run & isolated git worktree (primary working tree stays clean)
+python3 scripts/rsi_loop.py init /path/to/repo \
+  --mode perf \
+  --run-id parser-p99 \
+  --target "Cut parser P99 latency by 30%" \
+  --direction lower \
+  --metric-name p99_ms \
+  --target-gain 0.30
+
+# 2. Freeze immutable tests/benchmarks (SHA-256) and exogenous commands
+python3 scripts/rsi_loop.py freeze-eval /path/to/repo/.super-rsi/parser-p99 \
+  --immutable tests bench \
+  --test-cmd "pytest -q" \
+  --bench-cmd "python3 bench/run.py" \
+  --diff-cmd "python3 bench/check_equivalence.py" \
+  --metric-regex "p99_ms=([0-9.]+)"
+
+# 3. Capture baseline distribution & check variance (CV warning if noisy)
+python3 scripts/rsi_loop.py baseline /path/to/repo/.super-rsi/parser-p99 --runs 7 --warmup 2
+
+# 4. Pre-register hypothesis, expected gain, and change budget BEFORE editing
+python3 scripts/rsi_loop.py propose /path/to/repo/.super-rsi/parser-p99 \
+  --round 1 \
+  --branch main \
+  --hypothesis "Replace repeated O(n) linear scans with an index dict" \
+  --pred-gain 0.30 \
+  --move-type narrow \
+  --max-files 2 \
+  --max-loc 80 \
+  --alternatives "Memoize scan results; Rewrite parser in Cython"
+
+# 5. Edit code ONLY inside /path/to/repo/.super-rsi/parser-p99/worktrees/main/
+
+# 6. Run exogenous four-tier verification
+python3 scripts/rsi_loop.py verify /path/to/repo/.super-rsi/parser-p99 --round 1 --runs 7 --warmup 2 --json
+
+# 7. Commit accepted changes OR hard-rollback rejected null step
+python3 scripts/rsi_loop.py apply-decision /path/to/repo/.super-rsi/parser-p99 --round 1
+
+# 8. Check Pareto archive & three-exit stopping recommendation
+python3 scripts/rsi_loop.py status /path/to/repo/.super-rsi/parser-p99 --json
+```
+
+For full step-by-step walkthroughs (including `heal` mode, adversarial `promote-cut`, Pareto branches, `pivot` proximal barrier, and `escalate` recovery), see the **[Step-by-Step Tutorial](docs/TUTORIAL.md)**.
+
+---
+
+## Four-Tier Lexicographic Acceptance Gate
+
+Strength in a lower tier **never compensates** for failure in a higher tier (`Tier 1 > Tier 2 > Tier 3 > Tier 4`). See [`references/gate-model.md`](references/gate-model.md) for exact equations.
+
+| Tier | Gate | What It Enforces | On Failure |
+|---|---|---|---|
+| **Tier 1** | Hard Constraints `F(C)` | Non-empty diff; SHA-256 parity on all `immutable_paths` (zero tampering or hidden files); frozen `test_cmd`, `diff_cmd`, promoted cuts, and round `--adversarial-cmd` all exit `0`; `files_changed <= max_files` & `loc_changed <= max_loc` (unless `pivot`). | Immediate `null_step_rollback` |
+| **Tier 2** | Trust-Region Gain `ρ_t` | `heal`: `repro_cmd` passes `k/k` runs (`fail_rate = 0`). `perf`/`joint`: deterministic 1000-resample **Bootstrap 95% CI lower bound** `ci_low >= min_ci_gain` (default `0.03`). Both require `ρ_t = actual_gain / pred_gain >= eta1` (default `0.15`). | Hard rollback + contract `trust_radius` |
+| **Tier 3** | Proximal Anti-Chattering | `actual_gain > penalty`, where `d = files/5 + loc/200` and `penalty = scale * d² / (2η)`. `keep`/`narrow` use `scale = 0.02`; `pivot` uses `scale = 0.12` (6× steeper barrier to prevent architecture oscillation). | Hard rollback + log rejection |
+| **Tier 4** | Independent Review | Before merging the winning worktree branch back to the user's primary branch, run an independent adversarial code review (e.g. `super-code-review`) over `git diff <base_sha>..HEAD`. | Hold merge until reviewed |
+
+---
+
+## CLI Command Reference
+
+| Command | Purpose | Key Options |
+|---|---|---|
+| `init <repo>` | Create `.super-rsi/<run-id>/` and isolated `main` worktree | `--mode heal\|perf\|joint`, `--target`, `--run-id`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
+| `freeze-eval <run-dir>` | Lock SHA-256 hashes of immutable tests/benchmarks & commands | `--immutable <paths...>`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
+| `baseline <run-dir>` | Record baseline repro failure rate & multi-run benchmark stats | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3) |
+| `branch <run-dir> <name>` | Fork a bounded Pareto archive branch worktree | `--from-branch main` |
+| `propose <run-dir>` | Pre-register hypothesis, `pred_gain`, move type, & budget | `--round`, `--branch`, `--hypothesis`, `--pred-gain`, `--move-type keep\|narrow\|pivot`, `--max-files`, `--max-loc`, `--alternatives` |
+| `promote-cut <run-dir>` | Lock an adversarial counterexample into `F(C)` & sync across branches | `--branch`, `--path`, `--cmd` |
+| `verify <run-dir>` | Run exogenous Tier 1–3 verification & write `rounds/NN-gate.json` | `--round`, `--branch`, `--runs`, `--warmup`, `--repro-runs`, `--eta1`, `--min-ci-gain`, `--bootstrap`, `--seed`, `--adversarial-cmd`, `--json` |
+| `apply-decision <run-dir>` | Commit accepted diff OR execute `git reset --hard` + radius shrink | `--round`, `--commit-msg` |
+| `status <run-dir>` | Show branch Pareto frontier, cuts, rejections, & three-exit verdict | `--json` |
+
+---
+
+## Runtime Workspace Layout
+
+Super RSI never mutates your active checkout. All state lives under `<repo>/.super-rsi/<run-id>/` (ignored by `.gitignore`):
 
 ```text
-SKILL.md                        workflow, bilevel boundary, hard rules
-agents/openai.yaml              UI metadata (display_name: "Super RSI")
-references/gate-model.md        four-tier lexicographic gate, Bootstrap CI, proximal barrier
-references/adversarial-probes.md primal column generation and dual cutting-plane probes
-references/failure-modes.md     10 reward-hacking and pseudo-evolution failure modes
-scripts/rsi_loop.py             zero-dependency exogenous RSI loop & gate CLI
-tests/                          unit and end-to-end git worktree tests
+<repo>/.super-rsi/<run-id>/
+├── state.json                 # base_sha, frozen SHA-256 hashes, branches, rejected_history
+├── rounds/
+│   ├── 00-baseline.json       # baseline repro stats, benchmark samples, CV warnings
+│   ├── 01-proposal.json       # pre-registered hypothesis, pred_gain, move_type, budget
+│   └── 01-gate.json           # Tier 1-4 results, Bootstrap CI, rho_t, proximal net gain
+└── worktrees/
+    ├── main/                  # isolated git worktree on branch rsi/<run-id>/main
+    └── <alt-branch>/          # optional Pareto archive branch (capped by max_branches)
 ```
 
-## Requirements
+---
 
-Python 3.9+ with the standard library only, plus `git`. No third-party packages or network access are required.
+## Three-Exit Stopping Rules
+
+1. **`final_ready`** — Target criteria met on a verified branch (`heal`: repro `0` failures + tests/cuts pass; `perf`: `best_gain >= target_gain`). Ready for Tier 4 independent review and human merge.
+2. **`escalate`** — All active branches hit `max_null_steps` consecutive rollbacks (default `3`), or the remaining bottleneck is exogenous (schema, protocol, external API, hardware). Editing halts and a conditional tradeoff tree is handed to the human owner.
+3. **`continue`** — Trust-region capacity remains; pick the next highest-value bottleneck or bundle coupled edits (e.g., data structure + batch size).
+
+---
+
+## Documentation & Guides
+
+- **[docs/TUTORIAL.md](docs/TUTORIAL.md)** ([中文教程](docs/TUTORIAL.zh-CN.md)) — Three full end-to-end walkthroughs (`perf`, `heal + promote-cut`, `Pareto branches + escalate`) plus low-variance benchmark recipes for Python/Go/Rust/Node.js.
+- **[SKILL.md](SKILL.md)** — Agent execution protocol, bilevel boundary, and hard rules.
+- **[references/gate-model.md](references/gate-model.md)** — Mathematical specification of the four-tier gate and Bootstrap CI.
+- **[references/adversarial-probes.md](references/adversarial-probes.md)** — Column generation & cutting-plane counterexample library.
+- **[references/failure-modes.md](references/failure-modes.md)** — 10 reward-hacking and pseudo-evolution anti-patterns.
+- **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development workflow and PR checklist.
+- **[SECURITY.md](SECURITY.md)** — Trust boundaries and vulnerability reporting.
+- **[CHANGELOG.md](CHANGELOG.md)** — Release history.
+
+---
+
+## Development
+
+```bash
+python3 -m py_compile scripts/rsi_loop.py tests/test_rsi_loop.py
+python3 -m unittest discover -s tests -v
+```
 
 ## License
 
-MIT
-# super-rsi
+MIT. See [LICENSE](LICENSE).

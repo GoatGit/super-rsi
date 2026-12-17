@@ -1,0 +1,4 @@
+interface:
+  display_name: "Super RSI"
+  short_description: "Bounded RSI loop for verified code self-healing & tuning"
+  default_prompt: "Use $super-rsi to run a bounded, verification-gated self-improvement loop to fix or optimize this codebase."

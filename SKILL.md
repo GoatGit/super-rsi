@@ -1,0 +1,75 @@
+---
+name: super-rsi
+description: Bounded Recursive Self-Improvement (RSI) loop for codebase self-healing, performance optimization, and verifiable iterative engineering. Runs in isolated git worktrees with an immutable evaluation harness, adversarial counterexample generation, trust-region rollback, and four-tier lexicographic acceptance gates. Use when the user asks to iteratively fix stubborn or flaky bugs, self-heal failing tests, optimize latency/throughput/memory with benchmarks, or run an autonomous code improvement loop until verified stop criteria pass. Do not use for one-off feature work, trivial edits, read-only code reviews, or financial RSI technical indicators.
+---
+
+# Super RSI
+
+## Overview
+
+Treat autonomous code repair and performance optimization as **bounded, verifiable constrained optimization**, not as an open-ended "edit until it looks better" loop.
+
+Two symmetric failures break naive self-improvement loops: **reward hacking** (weakening tests, hardcoding edge cases, cherry-picking noisy benchmark runs, or trading correctness/memory for speed) and **aimless churn** (oscillating between refactors without measurable gain). Super RSI prevents both by separating an **immutable exogenous evaluation layer** from an **isolated mutable worktree**, and gating every iteration on deterministic, non-compensatory verification.
+
+Conceptual basis: the anti-sycophancy decision-optimization paper `如何拒绝AI谄媚人类.md` (`super-survey`), transferring Stackelberg bilevel incentive alignment, non-compensatory feasible set `F(C)`, primal column generation vs. dual cutting-plane separation, trust-region null-step rollback, proximal anti-chattering, and three-exit optimal stopping into verifiable software engineering.
+
+## Operating Order
+
+Execute each iteration strictly in this non-commutative order. Writing a patch before freezing constraints and capturing baseline evidence is invalid.
+
+1. **Project & Freeze (`Π_C`)** — Reconstruct the real engineering objective (root cause or end-to-end SLA, not cosmetic symptom removal). Initialize `.super-rsi/<run-id>/` and an isolated git worktree with `rsi_loop.py init`, then lock `immutable_paths` (tests, golden datasets, benchmark harness) with `rsi_loop.py freeze-eval`.
+2. **Baseline Evidence (`M_E`)** — Never guess the root cause or bottleneck. Run `rsi_loop.py baseline` to prove deterministic bug reproduction (or flaky rate) and capture multi-run benchmark distributions plus profiler hotspots. If benchmark variance (`CV`) exceeds the noise threshold, stabilize the harness before optimizing.
+3. **Primal Column Generation (`G`)** — Generate 2–3 distinct candidate strategies across abstraction levels (e.g., local guard vs. invariant fix; allocation removal vs. data-structure change vs. coupled algorithm+batching move). Register the chosen candidate's pre-commit hypothesis, expected gain `pred_gain`, and change budget (`max_files`, `max_loc`, `keep|narrow|pivot`) with `rsi_loop.py propose`.
+4. **Edit Inside Isolated Worktree** — Implement the proposed change only inside the active branch worktree. Never touch frozen `immutable_paths`.
+5. **Dual Cutting-Plane Separation (`A`)** — After baseline tests pass, attack your own patch. Construct concrete adversarial probes (boundary inputs, fuzz/property tests, concurrency/retry/partial failure, worst-case load distributions, or differential equivalence checks) using `references/adversarial-probes.md`. Any reproducible failure is an **active separating cut**: promote it into the frozen harness via `rsi_loop.py promote-cut` so every future round must pass it.
+6. **Exogenous Verify & Trust-Region Gate (`S`)** — Run `rsi_loop.py verify` and `rsi_loop.py apply-decision`. The verifier checks SHA-256 integrity of frozen paths and evaluates the four-tier lexicographic gate (`references/gate-model.md`). If rejected, `apply-decision` executes a **null-step rollback** (`git reset --hard`), shrinks the trust-region radius, and logs the failure signature.
+7. **Evolution & Three-Exit Stop (`V`)** — Check `rsi_loop.py status`. Maintain up to 2–3 Pareto branch worktrees (`rsi_loop.py branch`) when exploring competing architectures, then stop at one of three exits.
+
+## Exogenous Bilevel Boundary (Anti-Reward-Hacking)
+
+The agent modifying code must never control the acceptance oracle:
+
+- All edits happen inside `.super-rsi/<run-id>/worktrees/<branch>/`, never directly on the user's dirty working tree.
+- `freeze-eval` records SHA-256 hashes of every file under `immutable_paths`. `verify` fails Tier 1 immediately (`immutable_eval_tampered`) if any frozen file is edited, deleted, or replaced.
+- New regression tests or adversarial counterexamples belong in separate files and are locked via `promote-cut`, never by weakening existing assertions.
+- Expected gain `pred_gain` must be recorded in `propose` *before* running `verify` so `rho_t = actual_gain / pred_gain` cannot be back-fitted.
+
+## Four-Tier Lexicographic Gate
+
+Lower tiers never compensate for higher-tier failures. Full formulas are in `references/gate-model.md`.
+
+1. **Tier 1 — Hard Constraints `F(C)` (Pass/Fail)**: zero tampering of `immutable_paths`, frozen `test_cmd` passes, `diff_cmd` equivalence passes, all promoted counterexamples pass, and diff stays inside the declared change budget (unless explicitly declared `pivot`).
+2. **Tier 2 — Trust-Region Gain & Statistical Significance**:
+   - `heal`: `repro_cmd` passes `k/k` runs (`fail_rate` drops to `0`) with `rho_t >= eta1`.
+   - `perf` / `joint`: multi-run Bootstrap 95% CI lower bound of relative improvement meets `min_ci_gain` and `rho_t >= eta1`.
+3. **Tier 3 — Proximal Anti-Chattering & Net Value**: measured gain must exceed the proximal complexity penalty `penalty(files, loc, move_type)`. Large refactors (`pivot`) face a stricter barrier than surgical fixes (`keep`/`narrow`).
+4. **Tier 4 — Independent Adversarial Review**: before merging the winning worktree back to the user's branch, run an independent review (prefer `super-code-review` if available) on the final diff.
+
+## Three-Exit Stopping Partition
+
+1. **Standard Convergence (`final_ready`)**: all hard constraints pass, bug is fixed `k/k` and/or target SLA is achieved, and remaining desk-optimizable bottlenecks have non-positive net value. Deliver the winning branch diff, baseline-vs-final metrics, promoted regression tests, and rollback log.
+2. **Bounded Escalation (`escalate`)**: consecutive null-step rollbacks reach the limit (`max_null_steps`, default 3) or profiling proves remaining gaps require external changes (API/schema/hardware/product tradeoffs). Stop editing and present a conditional decision tree with concrete tradeoffs for human approval.
+3. **Continue (`continue`)**: positive net-value bottleneck or root cause remains within budget. Start the next round targeting the highest-value unresolved block—or bundle coupled changes (e.g., data structure + batch size) when single-dimension tweaks deadlock.
+
+## CLI Quick Reference
+
+Resolve `<skill-dir>` to the directory containing this `SKILL.md`:
+
+```bash
+python3 <skill-dir>/scripts/rsi_loop.py init <repo> --mode perf --target "Cut parser P99 by 30%"
+python3 <skill-dir>/scripts/rsi_loop.py freeze-eval <run-dir> --immutable tests/ bench/ --test-cmd "pytest" --bench-cmd "python3 bench/run.py"
+python3 <skill-dir>/scripts/rsi_loop.py baseline <run-dir> --runs 7 --warmup 2
+python3 <skill-dir>/scripts/rsi_loop.py propose <run-dir> --round 1 --branch main --hypothesis "Replace O(n^2) scan with dict index" --pred-gain 0.25 --max-files 2 --max-loc 80 --move-type narrow --alternatives "Keep scan with memoization; Rewrite parser in C"
+python3 <skill-dir>/scripts/rsi_loop.py verify <run-dir> --round 1 --branch main --runs 7 --warmup 2
+python3 <skill-dir>/scripts/rsi_loop.py apply-decision <run-dir> --round 1
+python3 <skill-dir>/scripts/rsi_loop.py promote-cut <run-dir> --path tests/test_adversarial_r1.py --cmd "pytest tests/test_adversarial_r1.py"
+python3 <skill-dir>/scripts/rsi_loop.py status <run-dir> --json
+```
+
+## Hard Rules
+
+- Never merge a worktree into the user's primary branch without explicit user confirmation; present the verified diff and evidence packet first.
+- Never keep a zero-gain or unverified refactor ("cleaner code" without passing Tier 1–3 is a null step and must roll back).
+- Never claim a speedup from a single run or unisolated noisy run; cite median, 95% Bootstrap CI lower bound, sample count, and `rho_t`.
+- Never silence errors, skip tests, relax tolerances, or weaken assertions to pass Tier 1.
+- Read `references/failure-modes.md` whenever a round fails twice in a row or a patch passes suspiciously fast.
