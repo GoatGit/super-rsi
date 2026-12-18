@@ -4,6 +4,18 @@ All notable changes to Super RSI are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-18
+
+Community adoption, instant demo, and multi-ecosystem packaging release.
+
+### Added
+
+- **`doctor <repo>` subcommand**: checks Python/Git readiness, detects repository stack (`pnpm-monorepo`, `node`, `python`, `rust`, `go`), flags dirty trees or prunable worktrees, and prints tailored starter commands.
+- **`report --pr-markdown`**: renders a ready-to-paste GitHub PR Verification Evidence Table with baseline-vs-final metrics, 95% Bootstrap CI, `rho_t`, promoted cuts, rollback summary, Tier 4 status, and merge blockers.
+- **10-second 4-act live demo (`examples/demo.py`)**: zero-dependency standalone showcase demonstrating benchmark tamper blocking, zero-gain rollback, adversarial cutting-plane capture, and verified >95% algorithmic speedup on real Python timings.
+- **Real-world case studies (`docs/CASE_STUDIES.md`)**: verified self-bootstrapping metrics (2.21× speedup) and 5,889-test TypeScript/pnpm monorepo field findings.
+- **Multi-ecosystem distribution**: PEP 621 `pyproject.toml` (`super-rsi` console script for `uvx`/`pip`), Claude Code plugin marketplace manifests (`.claude-plugin/plugin.json` & `.claude-plugin/marketplace.json`), GitHub Issue/PR templates, and macOS + live-demo CI jobs.
+
 ## [0.2.0] - 2026-12-18
 
 Production monorepo hardening release driven by real-world field usage in multi-package TypeScript/pnpm repositories.

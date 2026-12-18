@@ -1,0 +1,24 @@
+{
+  "name": "super-rsi",
+  "version": "0.3.0",
+  "description": "Bounded Recursive Self-Improvement (RSI) loop for coding agents with isolated git worktrees, SHA-256 frozen evaluation harnesses, Bootstrap 95% CI, adversarial cutting planes, and hard null-step rollback.",
+  "author": {
+    "name": "GoatGit",
+    "url": "https://github.com/GoatGit"
+  },
+  "homepage": "https://github.com/GoatGit/super-rsi",
+  "repository": "https://github.com/GoatGit/super-rsi",
+  "license": "MIT",
+  "keywords": [
+    "rsi",
+    "self-improvement",
+    "coding-agent",
+    "verification",
+    "benchmarking",
+    "git-worktree",
+    "anti-reward-hacking"
+  ],
+  "skills": [
+    "./SKILL.md"
+  ]
+}

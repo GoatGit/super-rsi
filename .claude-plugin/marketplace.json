@@ -1,0 +1,14 @@
+{
+  "name": "goatgit-super-rsi",
+  "owner": {
+    "name": "GoatGit",
+    "url": "https://github.com/GoatGit"
+  },
+  "plugins": [
+    {
+      "name": "super-rsi",
+      "source": "./",
+      "description": "Bounded, verification-gated Recursive Self-Improvement (RSI) skill and zero-dependency CLI harness for coding agents."
+    }
+  ]
+}

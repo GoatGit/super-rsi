@@ -1,0 +1,54 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "super-rsi"
+version = "0.3.0"
+description = "Bounded, verification-gated Recursive Self-Improvement (RSI) skill and CLI harness for coding agents"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.9"
+authors = [
+  { name = "GoatGit" }
+]
+keywords = [
+  "ai-agents",
+  "coding-agent",
+  "claude-code",
+  "codex",
+  "self-improvement",
+  "rsi",
+  "git-worktree",
+  "benchmarking",
+  "verification",
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Software Development :: Testing",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/GoatGit/super-rsi"
+Repository = "https://github.com/GoatGit/super-rsi"
+Issues = "https://github.com/GoatGit/super-rsi/issues"
+Changelog = "https://github.com/GoatGit/super-rsi/blob/main/CHANGELOG.md"
+
+[project.scripts]
+super-rsi = "rsi_loop:main"
+
+[tool.setuptools]
+py-modules = ["rsi_loop"]
+
+[tool.setuptools.package-dir]
+"" = "scripts"

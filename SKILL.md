@@ -57,6 +57,7 @@ Lower tiers never compensate for higher-tier failures. Full formulas are in `ref
 Resolve `<skill-dir>` to the directory containing this `SKILL.md`:
 
 ```bash
+python3 <skill-dir>/scripts/rsi_loop.py doctor <repo>
 python3 <skill-dir>/scripts/rsi_loop.py init <repo> --mode perf --target "Cut parser P99 by 30%" [--run-root ~/.cache/super-rsi/repo] [--setup-cmd "pnpm install --frozen-lockfile --prefer-offline"]
 python3 <skill-dir>/scripts/rsi_loop.py freeze-eval <run-dir> --immutable tests/ bench/ --build-cmd "pnpm build" --test-cmd "pytest" --bench-cmd "python3 bench/run.py"
 python3 <skill-dir>/scripts/rsi_loop.py baseline <run-dir> --runs 7 --warmup 2 --timeout 300
@@ -66,7 +67,7 @@ python3 <skill-dir>/scripts/rsi_loop.py apply-decision <run-dir> --round 1
 python3 <skill-dir>/scripts/rsi_loop.py promote-cut <run-dir> --path tests/test_adversarial_r1.py --cmd "pytest tests/test_adversarial_r1.py" [--expect-fail]
 python3 <skill-dir>/scripts/rsi_loop.py record-review <run-dir> --status approved --reviewer super-code-review --notes "No blocking findings"
 python3 <skill-dir>/scripts/rsi_loop.py status <run-dir> --json
-python3 <skill-dir>/scripts/rsi_loop.py report <run-dir>
+python3 <skill-dir>/scripts/rsi_loop.py report <run-dir> [--pr-markdown]
 python3 <skill-dir>/scripts/rsi_loop.py cleanup <run-dir> [--keep-branch main] [--keep-logs]
 ```
 

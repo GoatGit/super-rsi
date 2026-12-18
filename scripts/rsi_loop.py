@@ -1520,6 +1520,19 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     frozen = state.get("frozen_eval", {})
     assert isinstance(frozen, dict)
+
+    # Locate latest accepted gate report for this branch to enrich metrics
+    latest_accepted_gate: dict[str, object] | None = None
+    rounds = state.get("rounds", {})
+    if isinstance(rounds, dict):
+        for r_key in sorted(rounds.keys(), key=lambda x: int(x) if x.isdigit() else 0, reverse=True):
+            rec = rounds[r_key]
+            if isinstance(rec, dict) and rec.get("branch") == branch and rec.get("decision") == "accept" and rec.get("gate"):
+                g_path = Path(str(rec["gate"]))
+                if g_path.exists():
+                    latest_accepted_gate = json.loads(g_path.read_text(encoding="utf-8"))
+                break
+
     report_data = {
         "run_id": state["run_id"],
         "mode": state["mode"],
@@ -1532,6 +1545,7 @@ def cmd_report(args: argparse.Namespace) -> None:
         "diffstat": diffstat,
         "three_exit": exit_info,
         "baseline": state.get("baseline"),
+        "latest_accepted_gate": latest_accepted_gate,
         "promoted_cuts": frozen.get("promoted_cuts", []),
         "rejected_history": state.get("rejected_history", []),
         "tier_4_review": tier4,
@@ -1548,6 +1562,10 @@ def cmd_report(args: argparse.Namespace) -> None:
 
     if args.json:
         print(json.dumps(report_data, ensure_ascii=False, indent=2))
+        return
+
+    if args.pr_markdown:
+        print(_render_pr_markdown(state, report_data))
         return
 
     print(f"# Super RSI Evidence Packet: {state['run_id']} ({state['mode']})")
@@ -1572,6 +1590,225 @@ def cmd_report(args: argparse.Namespace) -> None:
             print(f"- [!] {b}")
     else:
         print("\nReady for human merge confirmation.")
+
+
+def _render_pr_markdown(state: dict[str, object], report_data: dict[str, object]) -> str:
+    exit_info = report_data["three_exit"]
+    assert isinstance(exit_info, dict)
+    tier4 = report_data["tier_4_review"]
+    t4_status = str(tier4.get("status", "pending")) if isinstance(tier4, dict) else "pending"
+    t4_reviewer = str(tier4.get("reviewer") or "—") if isinstance(tier4, dict) else "—"
+    baseline = report_data.get("baseline") if isinstance(report_data.get("baseline"), dict) else {}
+    gate = report_data.get("latest_accepted_gate") if isinstance(report_data.get("latest_accepted_gate"), dict) else {}
+    cuts = report_data.get("promoted_cuts", [])
+    rejected = report_data.get("rejected_history", [])
+    blockers = report_data.get("merge_blockers", [])
+    metric_name = str(state.get("metric_name") or "metric")
+
+    lines: list[str] = [
+        f"### Verification Evidence (`{report_data['run_id']}` · `{report_data['mode']}`)",
+        "",
+        f"**Target**: {report_data['target']}",
+        "",
+        "| Gate / Metric | Baseline | Final (Accepted) | Status |",
+        "| --- | --- | --- | --- |",
+    ]
+
+    # Tier 1 summary
+    t1_ok = bool(gate.get("lexicographic_gate", {}).get("tier_1_hard_constraints")) if isinstance(gate.get("lexicographic_gate"), dict) else False
+    lines.append(
+        f"| **Tier 1 — Hard Constraints `F(C)`** | Frozen SHA-256 locked | "
+        f"{len(cuts)} promoted cut(s), diff `{gate.get('diff_stats', {}).get('files_changed', 0) if isinstance(gate.get('diff_stats'), dict) else 0}` file(s) / `{gate.get('diff_stats', {}).get('loc_changed', 0) if isinstance(gate.get('diff_stats'), dict) else 0}` LOC | "
+        f"{'PASS' if t1_ok else 'PENDING'} |"
+    )
+
+    # Repro row if present
+    base_repro = baseline.get("repro") if isinstance(baseline.get("repro"), dict) else None
+    cand_repro = gate.get("repro_eval") if isinstance(gate.get("repro_eval"), dict) else None
+    if base_repro or cand_repro:
+        b_txt = f"{base_repro.get('passes', 0)}/{base_repro.get('runs', 0)} pass (`fail_rate={base_repro.get('fail_rate', 0)}`)" if base_repro else "—"
+        c_txt = f"{cand_repro.get('passes', 0)}/{cand_repro.get('runs', 0)} pass (`fail_rate={cand_repro.get('fail_rate', 0)}`)" if cand_repro else "—"
+        lines.append(f"| **Repro Determinism** | {b_txt} | {c_txt} | {'PASS' if gate.get('repro_fixed') else 'CHECK'} |")
+
+    # Benchmark row if present
+    base_bench = baseline.get("bench_stats") if isinstance(baseline.get("bench_stats"), dict) else None
+    cand_bench = gate.get("bench_eval") if isinstance(gate.get("bench_eval"), dict) else None
+    if base_bench and cand_bench:
+        c_stats = cand_bench.get("stats", {}) if isinstance(cand_bench.get("stats"), dict) else {}
+        boot = cand_bench.get("bootstrap", {}) if isinstance(cand_bench.get("bootstrap"), dict) else {}
+        ci_lo = float(boot.get("ci_low", 0.0)) * 100.0
+        ci_hi = float(boot.get("ci_high", 0.0)) * 100.0
+        lines.append(
+            f"| **Benchmark (`{metric_name}`)** | median `{base_bench.get('median')}` (CV `{float(base_bench.get('cv', 0.0))*100:.2f}%`) | "
+            f"median `{c_stats.get('median')}` (CV `{float(c_stats.get('cv', 0.0))*100:.2f}%`) | "
+            f"95% CI `[{ci_lo:.2f}%, {ci_hi:.2f}%]` |"
+        )
+
+    # Trust-region & proximal row
+    if gate:
+        prox = gate.get("proximal", {}) if isinstance(gate.get("proximal"), dict) else {}
+        lines.append(
+            f"| **Tier 2–3 — Trust-Region & Proximal** | `pred_gain={gate.get('pred_gain')}` | "
+            f"`actual_gain={gate.get('actual_gain')}`, `rho_t={gate.get('rho_t')}`, `net_gain={prox.get('net_proximal_gain')}` | "
+            f"{'PASS' if gate.get('decision') == 'accept' else 'REJECT'} |"
+        )
+
+    lines.append(
+        f"| **Tier 4 — Independent Review** | — | reviewer: `{t4_reviewer}` | `{t4_status}` |"
+    )
+    lines.append(
+        f"| **Null-Step Rollbacks / Exit** | — | `{len(rejected)}` rollback(s) | `{exit_info['exit']}` |"
+    )
+
+    if cuts:
+        lines.extend(["", "**Promoted Adversarial Cuts (`F(C)`)**:"])
+        for cut in cuts:
+            if isinstance(cut, dict):
+                lines.append(f"- `{cut.get('path')}` (`sha256:{str(cut.get('sha256', ''))[:12]}`)")
+
+    if blockers:
+        lines.extend(["", "> [!WARNING]", "> Merge blockers detected:"])
+        for b in blockers:
+            lines.append(f"> - {b}")
+
+    lines.extend(
+        [
+            "",
+            f"<sub>Branch `{report_data['git_branch']}` (`{str(report_data['base_sha'])[:8]}..{str(report_data['head_sha'])[:8]}`) · "
+            "Verified with [Super RSI](https://github.com/GoatGit/super-rsi)</sub>",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _detect_repo_stack(repo_root: Path) -> dict[str, object]:
+    stack: list[str] = []
+    suggested_immutable: list[str] = []
+    suggested_setup: str | None = None
+    suggested_build: str | None = None
+    suggested_test: str | None = None
+    is_monorepo = False
+
+    if (repo_root / "pnpm-workspace.yaml").exists():
+        stack.append("pnpm-monorepo")
+        is_monorepo = True
+        suggested_setup = "pnpm install --frozen-lockfile --prefer-offline"
+        suggested_build = "pnpm -r build"
+        suggested_test = "pnpm test"
+    elif (repo_root / "package.json").exists():
+        stack.append("node")
+        if (repo_root / "pnpm-lock.yaml").exists():
+            suggested_setup = "pnpm install --frozen-lockfile --prefer-offline"
+            suggested_test = "pnpm test"
+        elif (repo_root / "yarn.lock").exists():
+            suggested_setup = "yarn install --frozen-lockfile"
+            suggested_test = "yarn test"
+        else:
+            suggested_setup = "npm ci"
+            suggested_test = "npm test"
+    if (repo_root / "pyproject.toml").exists() or (repo_root / "pytest.ini").exists() or (repo_root / "requirements.txt").exists():
+        stack.append("python")
+        suggested_test = suggested_test or ("pytest -q" if (repo_root / "pytest.ini").exists() else "python3 -m unittest discover -s tests -v")
+    if (repo_root / "Cargo.toml").exists():
+        stack.append("rust")
+        suggested_build = suggested_build or "cargo check --tests"
+        suggested_test = suggested_test or "cargo test"
+    if (repo_root / "go.mod").exists():
+        stack.append("go")
+        suggested_test = suggested_test or "go test ./..."
+
+    for candidate in ("tests", "test", "bench", "benchmarks"):
+        if (repo_root / candidate).exists():
+            suggested_immutable.append(candidate)
+
+    return {
+        "detected_stacks": stack or ["generic"],
+        "is_monorepo": is_monorepo,
+        "suggested_immutable": suggested_immutable,
+        "suggested_setup_cmd": suggested_setup,
+        "suggested_build_cmd": suggested_build,
+        "suggested_test_cmd": suggested_test,
+    }
+
+
+def cmd_doctor(args: argparse.Namespace) -> None:
+    repo = Path(args.repo).expanduser().resolve()
+    if not repo.exists():
+        raise SystemExit(f"ERROR: repository does not exist: {repo}")
+    top_proc = run_git(repo, ["rev-parse", "--show-toplevel"], check=False)
+    if top_proc.returncode != 0:
+        raise SystemExit(f"ERROR: not a git repository: {repo}")
+    repo_root = Path(top_proc.stdout.strip()).resolve()
+
+    git_ver_raw = run_git(repo_root, ["--version"], check=False).stdout.strip()
+    ver_nums = [int(x) for x in re.findall(r"\d+", git_ver_raw)[:2]]
+    git_ok = len(ver_nums) >= 2 and (ver_nums[0], ver_nums[1]) >= (2, 15)
+    py_ok = sys.version_info >= (3, 9)
+
+    head_sha = run_git(repo_root, ["rev-parse", "HEAD"], check=False).stdout.strip()
+    branch_name = run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+    dirty_proc = run_git(repo_root, ["status", "--porcelain"], check=False)
+    dirty_files = [
+        ln for ln in dirty_proc.stdout.splitlines() if ln.strip() and not ln.strip().endswith(".super-rsi/") and not ln.strip().endswith(".super-rsi")
+    ]
+    wt_proc = run_git(repo_root, ["worktree", "list", "--porcelain"], check=False)
+    wt_count = sum(1 for ln in wt_proc.stdout.splitlines() if ln.startswith("worktree "))
+    prunable_count = sum(1 for ln in wt_proc.stdout.splitlines() if ln.startswith("prunable"))
+
+    stack_info = _detect_repo_stack(repo_root)
+    warnings: list[str] = []
+    if not git_ok:
+        warnings.append(f"git_version_too_old: {git_ver_raw} (requires >= 2.15 for worktree)")
+    if not head_sha:
+        warnings.append("no_commits: repository must have at least one commit before creating isolated worktrees")
+    if dirty_files:
+        warnings.append(f"primary_worktree_dirty: {len(dirty_files)} uncommitted path(s) will NOT be copied into isolated worktrees")
+    if prunable_count > 0:
+        warnings.append(f"prunable_worktrees: {prunable_count} stale worktree(s) detected; consider 'git worktree prune'")
+    if stack_info["is_monorepo"]:
+        warnings.append("large_monorepo_tip: pass --run-root ~/.cache/super-rsi/<repo> so heavy node_modules worktrees live outside repo scanners")
+
+    run_root_hint = f" --run-root ~/.cache/super-rsi/{repo_root.name}" if stack_info["is_monorepo"] else ""
+    setup_hint = f' --setup-cmd "{stack_info["suggested_setup_cmd"]}"' if stack_info["suggested_setup_cmd"] else ""
+    build_hint = f' --build-cmd "{stack_info["suggested_build_cmd"]}"' if stack_info["suggested_build_cmd"] else ""
+    imm_hint = " ".join(stack_info["suggested_immutable"]) if stack_info["suggested_immutable"] else "<tests-path>"
+    test_hint = str(stack_info["suggested_test_cmd"] or "<test-cmd>")
+    recommended_cmds = [
+        f'python3 scripts/rsi_loop.py init "{repo_root}" --mode harden --target "Describe verified goal"{run_root_hint}{setup_hint}',
+        f'python3 scripts/rsi_loop.py freeze-eval <run-dir> --immutable {imm_hint}{build_hint} --test-cmd "{test_hint}"',
+        "python3 scripts/rsi_loop.py baseline <run-dir>",
+    ]
+
+    payload = {
+        "repo_root": str(repo_root),
+        "ready": bool(git_ok and py_ok and head_sha),
+        "python_version": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
+        "git_version": git_ver_raw,
+        "branch": branch_name,
+        "head_sha": head_sha,
+        "dirty_files_count": len(dirty_files),
+        "worktree_count": wt_count,
+        "prunable_worktrees": prunable_count,
+        "stack": stack_info,
+        "warnings": warnings,
+        "recommended_commands": recommended_cmds,
+    }
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return
+
+    print(f"Super RSI Doctor: {repo_root.name}")
+    print(f"- Ready: {'YES' if payload['ready'] else 'NO'} (Python {payload['python_version']}, {git_ver_raw})")
+    print(f"- Branch: {branch_name} @ {head_sha[:8] if head_sha else 'NONE'} (dirty files: {len(dirty_files)}, worktrees: {wt_count}, prunable: {prunable_count})")
+    print(f"- Detected stack: {', '.join(stack_info['detected_stacks'])}")
+    if warnings:
+        print("- Warnings:")
+        for w in warnings:
+            print(f"  - {w}")
+    print("- Recommended starter commands:")
+    for cmd in recommended_cmds:
+        print(f"  {cmd}")
 
 
 def cmd_cleanup(args: argparse.Namespace) -> None:
@@ -1743,7 +1980,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_rep.add_argument("run_dir")
     p_rep.add_argument("--branch")
     p_rep.add_argument("--json", action="store_true")
+    p_rep.add_argument("--pr-markdown", action="store_true", help="render a ready-to-paste GitHub PR verification table")
     p_rep.set_defaults(func=cmd_report)
+
+    p_doc = sub.add_parser("doctor", help="inspect repository readiness, detect stack, and print recommended Super RSI commands")
+    p_doc.add_argument("repo")
+    p_doc.add_argument("--json", action="store_true")
+    p_doc.set_defaults(func=cmd_doctor)
 
     p_clean = sub.add_parser("cleanup", help="remove isolated worktrees, temporary RSI branches, and run artifacts")
     p_clean.add_argument("run_dir")

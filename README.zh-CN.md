@@ -6,9 +6,34 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org)
 
-**Super RSI** 是一款面向编码智能体（Coding Agents）的**有界、可验证递归自我改进（Bounded Recursive Self-Improvement, RSI）**技能与外生门控 CLI。它把代码库自修复、性能调优与迭代工程改造成一套受约束的优化闭环：通过隔离 `git worktree`、SHA-256 冻结评测面、对抗反例生成、信赖域零步回滚和四级词典序门控，确保每一次保留下来的代码修改都经得起确定性复现与统计检验。
+**彻底终结编码 Agent 在自主循环中“改测试作弊”和“原地空转重构”。** **Super RSI** 是一款零依赖、面向 Claude Code / Codex / Cursor 及任意终端 Agent 的**有界可验证递归自我改进（Bounded RSI）**技能与外生门控 CLI。它用隔离 `git worktree`、SHA-256 冻结评测面、确定性 Bootstrap 95% 置信区间、永久对抗切面和强制 `git reset --hard` 回滚，把“修 Bug / 抗压加固 / 性能调优”变成可审计的受约束优化闭环。
 
 > **概念说明**：这里的 `RSI` 指 **Recursive Self-Improvement（递归自我改进）**，不是金融技术分析中的相对强弱指标（Relative Strength Index）。
+
+### 10 秒一键体验反作弊演示（零依赖）
+
+无需污染你的项目，一条命令现场看完 4 幕剧（改基准作弊被拦 → 零收益重构回滚 → 隐蔽语义 Bug 被对抗切面打穿 → 真算法优化 **95%+ 提速** 通过 95% CI 并生成 PR 证据表）：
+
+```bash
+git clone https://github.com/GoatGit/super-rsi.git && cd super-rsi
+python3 examples/demo.py
+```
+
+### 与主流自主循环方案对比
+
+| 核心能力 | 朴素重试提示词 | Ralph Loop (`while true`) | Karpathy `autoresearch` | **Super RSI** |
+| --- | :---: | :---: | :---: | :---: |
+| 主工作区 100% 零污染（`git worktree`） | 否 | 可选 | 单分支 | **是（自动 `.git/info/exclude` / `--run-root`）** |
+| 防止 Agent 偷改测试或基准作弊 | 否 | 否 | 仅靠提示词 | **是（Tier 1 SHA-256 篡改硬阻断）** |
+| 拒绝单次噪声“假提速” | 否 | 否 | 单标量 | **是（多轮 Bootstrap 95% CI + CV 检测）** |
+| 防止“代码更好看”的零收益抖动 | 否 | 否 | 变好即留 | **是（零步回滚 + 近端复杂度势垒）** |
+| 防止绿基线空手套白狼（`heal` vs `harden`） | 否 | 否 | 不适用 | **是（`--expect-fail` 对抗切平面）** |
+| 独立 Tier 4 审查与主分支漂移检查 | 否 | 否 | 否 | **是（`record-review` + `report --pr-markdown`）** |
+
+### 真实战绩（[完整案例报告](docs/CASE_STUDIES.md)）
+
+- **自举优化自己（`v0.1.0 -> v0.1.1`）**：复现并修复 2 个真实死锁/崩溃 Bug（`promote-cut` 被回滚删除死锁、超时未捕获崩溃），经历真实 Round 1 空步回滚后，Round 2 取得经统计检验的 **2.21× 提速**（`196.46 ms -> 88.93 ms`，95% CI `[54.25%, 55.89%]`，`rho_t = 1.55`）。
+- **5,889 单测生产级 TypeScript / pnpm Monorepo**：对抗切面（`R1–R5`）挖出 $O(2^V)$ 环搜索爆炸与 25,000 节点 Tarjan 爆栈、3-way 记忆同步静默覆盖竞态、15+ 种 Shell 解析 Git 强推绕过（`2>&1 git push`、`g\\\r\nit`、`git push -- -n`）。
 
 Super RSI 与 [`super-survey`](https://github.com/GoatGit/super-survey)、[`super-code-review`](https://github.com/GoatGit/super-code-review) 共同构成基于论文 [`如何拒绝AI谄媚人类.md`](https://github.com/GoatGit/super-survey) 的反谄媚决策优化三部曲：
 
@@ -75,6 +100,24 @@ npx skills add GoatGit/super-rsi -g
 
 # 指定安装到特定 Agent
 npx skills add GoatGit/super-rsi -g -a claude-code -y
+```
+
+### 独立 CLI 安装（`uvx` / `pip`，不绑定特定 Agent）
+
+```bash
+# 免克隆直接运行仓库体检
+uvx --from git+https://github.com/GoatGit/super-rsi super-rsi doctor .
+
+# 或本地可编辑安装
+pip install -e .
+super-rsi --help
+```
+
+### Claude Code 插件市场
+
+```text
+/plugin marketplace add GoatGit/super-rsi
+/plugin install super-rsi@goatgit-super-rsi
 ```
 
 ### 手动安装
@@ -192,6 +235,7 @@ python3 scripts/rsi_loop.py status /path/to/repo/.super-rsi/parser-p99 --json
 
 | 命令 | 职责 | 常用参数 |
 |---|---|---|
+| `doctor <repo>` | 体检仓库 Git/Python 环境、自动识别技术栈并生成推荐启动命令 | `--json` |
 | `init <repo>` | 初始化 `.super-rsi/<run-id>/`（自动写入 `.git/info/exclude`）与隔离 worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
 | `freeze-eval <run-dir>` | 锁定不可变测试/基准文件的 SHA-256 与外生命令（重跑时不传 `--immutable` 会保留原哈希） | `--immutable <paths...>`, `--build-cmd`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
 | `baseline <run-dir>` | 运行基线构建/测试/复现并采集基准分布（完整日志写入 `rounds/00-baseline-*.log`） | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3), `--timeout` |
@@ -202,7 +246,7 @@ python3 scripts/rsi_loop.py status /path/to/repo/.super-rsi/parser-p99 --json
 | `apply-decision <run-dir>` | 通过则提交到支线（保留真实 Git 作者），失败则 `git reset --hard` 并收缩半径 | `--round`, `--commit-msg` |
 | `record-review <run-dir>` | 记录 Tier 4 独立审查结论（`approved\|rejected\|degraded`） | `--status`, `--reviewer`, `--notes`, `--branch` |
 | `status <run-dir>` | 输出所有支线前沿、反例数、拒绝数、Tier 4 状态与三出口建议 | `--json` |
-| `report <run-dir>` | 生成合并前证据包，自动检查主分支漂移、脏文件与合并阻断项 | `--branch`, `--json` |
+| `report <run-dir>` | 生成合并前证据包、检测主分支漂移，或导出 GitHub PR 验证表 | `--branch`, `--json`, `--pr-markdown` |
 | `cleanup <run-dir>` | 一键清理隔离 worktree、临时 `rsi/*` 分支并 `git worktree prune` | `--keep-branch`, `--keep-logs` |
 
 ---
@@ -235,7 +279,9 @@ Super RSI 绝不直接改动你的主工作区，全部运行状态位于 `<repo
 
 ## 文档导航
 
-- **[docs/TUTORIAL.zh-CN.md](docs/TUTORIAL.zh-CN.md)**（[English Tutorial](docs/TUTORIAL.md)）— 三个完整实战演练 + Python/Go/Rust/Node.js 低方差基准与差分脚本模板。
+- **[docs/CASE_STUDIES.md](docs/CASE_STUDIES.md)** — 自举 2.21× 提速与 5,889 单测 Monorepo 真实实战案例。
+- **[examples/demo.py](examples/demo.py)** — 10 秒四幕剧反作弊现场演示脚本。
+- **[docs/TUTORIAL.zh-CN.md](docs/TUTORIAL.zh-CN.md)**（[English Tutorial](docs/TUTORIAL.md)）— 四个完整实战演练（含 Monorepo `harden`）与各语言低方差基准模板。
 - **[SKILL.md](SKILL.md)** — Agent 执行协议、双层边界与硬约束。
 - **[references/gate-model.md](references/gate-model.md)** — 四级门控、Bootstrap 显著性与近端势垒公式。
 - **[references/adversarial-probes.md](references/adversarial-probes.md)** — 列生成与对偶切平面反例库。

@@ -1,0 +1,28 @@
+name: Share an Adversarial Cut or RSI Run
+description: Showcase a real bug, speedup, or cheating agent caught by Super RSI
+title: "[Showcase]: "
+labels: ["showcase", "community"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        We love collecting real-world examples of bugs, algorithmic explosions, or reward-hacking attempts caught by Super RSI!
+  - type: input
+    id: repo_type
+    attributes:
+      label: Stack / Repo Scale
+      placeholder: "e.g., TypeScript pnpm monorepo (5,800 tests) / Rust parser / Python data pipeline"
+    validations:
+      required: true
+  - type: textarea
+    id: findings
+    attributes:
+      label: What did Super RSI catch or optimize?
+      description: Paste your `rsi_loop.py report --pr-markdown` table or describe the adversarial cut / verified speedup.
+    validations:
+      required: true
+  - type: textarea
+    id: friction
+    attributes:
+      label: Any friction or feature requests?
+      description: What broke or felt clunky in your workflow so we can improve Super RSI?

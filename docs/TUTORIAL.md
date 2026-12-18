@@ -293,23 +293,68 @@ for case in golden:
 
 ---
 
+## Walkthrough 4: Large Monorepo Adversarial Hardening (`harden` Mode, `v0.2+`)
+
+When your repository's test suite is already green (e.g., a multi-package pnpm/TypeScript or Rust monorepo) and you want multi-round adversarial bug hunting:
+
+```bash
+# 1. Inspect repo readiness & auto-detected commands
+python3 "$RSI" doctor "$REPO"
+
+# 2. Initialize outside the repo tree so heavy node_modules/target caches never trigger repo scanners
+python3 "$RSI" init "$REPO" \
+  --mode harden \
+  --run-id mono-harden \
+  --run-root "$HOME/.cache/super-rsi" \
+  --setup-cmd "pnpm install --frozen-lockfile --prefer-offline" \
+  --target "Harden parser and sync edge cases across multiple adversarial cuts"
+
+RUN_DIR="$HOME/.cache/super-rsi/mono-harden"
+WT="$RUN_DIR/worktrees/main"
+
+# 3. Freeze test paths + pre-test build gate (node_modules & dist are automatically ignored)
+python3 "$RSI" freeze-eval "$RUN_DIR" \
+  --immutable packages/core/src/parser \
+  --build-cmd "pnpm --filter @app/core build" \
+  --test-cmd "pnpm --filter @app/core test"
+
+python3 "$RSI" baseline "$RUN_DIR" --timeout 600
+
+# 4. Write a new adversarial counterexample and verify it FAILS on current HEAD before patching
+python3 "$RSI" promote-cut "$RUN_DIR" \
+  --path packages/core/src/parser/escape.rsi-cut.test.ts \
+  --cmd "pnpm --filter @app/core exec vitest run src/parser/escape.rsi-cut.test.ts" \
+  --expect-fail
+
+# 5. Propose, edit inside $WT, verify (full logs saved to rounds/01-*.log), apply
+python3 "$RSI" propose "$RUN_DIR" --round 1 --hypothesis "Fix shell escape bypass" --pred-gain 1.0 --max-files 2 --max-loc 80
+python3 "$RSI" verify "$RUN_DIR" --round 1 --timeout 600 --json
+python3 "$RSI" apply-decision "$RUN_DIR" --round 1
+
+# 6. Record independent Tier 4 review, generate PR evidence table, and clean up after human merge
+python3 "$RSI" record-review "$RUN_DIR" --status approved --reviewer super-code-review --notes "No blocking findings"
+python3 "$RSI" report "$RUN_DIR" --pr-markdown
+python3 "$RSI" cleanup "$RUN_DIR" --keep-branch main --keep-logs
+```
+
+---
+
 ## Tier 4 Review, Safe Merge & Worktree Cleanup
 
 Super RSI never merges automatically into your working branch. Once `status` reports `final_ready`:
 
-1. **Inspect the full diff from baseline to winning branch**:
+1. **Generate the evidence packet & drift check**:
    ```bash
-   git -C "$REPO" diff <base_sha>..rsi/<run-id>/<winning-branch>
+   python3 "$RSI" report "$RUN_DIR" --pr-markdown
    ```
-2. **Run Tier 4 independent review** (if `super-code-review` is installed, ask it to review that diff in `gate` mode).
-3. **Merge or cherry-pick into your target branch** once approved:
+2. **Run Tier 4 independent review** (e.g. `super-code-review`) over `git -C "$REPO" diff <base_sha>..rsi/<run-id>/<winning-branch>` and persist it via `record-review --status approved|rejected|degraded`.
+3. **Merge or cherry-pick into your target branch** only after explicit human approval:
    ```bash
    git -C "$REPO" merge --no-ff rsi/<run-id>/<winning-branch>
    ```
 4. **Clean up isolated worktrees and temporary RSI branches**:
    ```bash
-   git -C "$REPO" worktree remove "$REPO/.super-rsi/<run-id>/worktrees/main"
-   git -C "$REPO" branch -d rsi/<run-id>/main
+   python3 "$RSI" cleanup "$RUN_DIR"
    ```
 
 ---

@@ -6,9 +6,34 @@ Language: English | [中文](README.zh-CN.md)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Python](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org)
 
-**Super RSI** is a bounded, verification-gated **Recursive Self-Improvement (RSI)** skill and CLI harness for coding agents. It turns codebase self-healing and performance optimization into a disciplined constrained-optimization loop with isolated git worktrees, an immutable SHA-256 evaluation harness, adversarial counterexample generation, trust-region null-step rollback, and four-tier lexicographic acceptance gates.
+**Stop coding agents from cheating their own loops.** **Super RSI** is a zero-dependency, verification-gated **Recursive Self-Improvement (RSI)** skill and CLI harness for Claude Code, Codex, Cursor, and any terminal agent. It wraps autonomous bug-fixing, adversarial hardening, and performance optimization in isolated git worktrees, SHA-256 frozen evaluation harnesses, deterministic Bootstrap 95% CI gates, permanent adversarial cuts, and hard `git reset --hard` rollback.
 
 > **Disambiguation**: `RSI` here stands for **Recursive Self-Improvement**, not the financial Relative Strength Index technical indicator.
+
+### Try the 10-Second Anti-Cheating Demo (Zero Dependencies)
+
+Watch Super RSI block a benchmark-tampering agent, reject a zero-gain refactor, catch a silent duplicate-key bug with an adversarial cut, and accept a verified **95%+ speedup** with a PR-ready evidence table—without touching your repo:
+
+```bash
+git clone https://github.com/GoatGit/super-rsi.git && cd super-rsi
+python3 examples/demo.py
+```
+
+### How Super RSI Compares to Other Autonomous Loops
+
+| Capability | Naive "Keep Fixing" Prompt | Ralph Loop (`while true`) | Karpathy `autoresearch` | **Super RSI** |
+| --- | :---: | :---: | :---: | :---: |
+| Primary working tree stays 100% clean (`git worktree`) | No | Optional | Single branch | **Yes (auto `.git/info/exclude` / `--run-root`)** |
+| Blocks agent from editing tests or benchmarks | No | No | Prompt-only | **Yes (SHA-256 Tier 1 tamper gate)** |
+| Rejects noisy single-run speedups | No | No | Single scalar | **Yes (multi-run Bootstrap 95% CI + CV check)** |
+| Prevents "cleaner code" zero-gain refactor churn | No | No | Keep-if-better | **Yes (hard rollback + proximal complexity barrier)** |
+| Blocks green-baseline fake fixes (`heal` vs `harden`) | No | No | N/A | **Yes (`--expect-fail` adversarial cutting planes)** |
+| Tracks independent Tier 4 review & main-branch drift | No | No | No | **Yes (`record-review` + `report --pr-markdown`)** |
+
+### Real-World Proof ([Full Case Studies](docs/CASE_STUDIES.md))
+
+- **Bootstrapped on itself (`v0.1.0 -> v0.1.1`)**: Caught 2 real deadlock/crash bugs (`promote-cut` + `git clean -fd` deadlock, uncaught timeout crash), executed a genuine Round 1 null-step rollback, and shipped a verified **2.21× speedup** (`196.46 ms -> 88.93 ms`, 95% Bootstrap CI `[54.25%, 55.89%]`, `rho_t = 1.55`).
+- **Production TypeScript/pnpm Monorepo (5,889 tests)**: Adversarial cutting planes (`R1–R5`) caught an $O(2^V)$ cycle-search explosion + 25,000-node Tarjan stack overflow, a 3-way memory-sync baseline overwrite race, and 15+ shell-parser Git push bypasses (`2>&1 git push`, `g\\\r\nit`, `git push -- -n`).
 
 Super RSI completes the anti-sycophancy decision-optimization trilogy derived from [`如何拒绝AI谄媚人类.md`](https://github.com/GoatGit/super-survey):
 
@@ -75,6 +100,24 @@ npx skills add GoatGit/super-rsi -g
 
 # Target a specific agent
 npx skills add GoatGit/super-rsi -g -a claude-code -y
+```
+
+### Standalone CLI via `uvx` / `pip` (Agent-Agnostic)
+
+```bash
+# Run directly without cloning
+uvx --from git+https://github.com/GoatGit/super-rsi super-rsi doctor .
+
+# Or install editable locally
+pip install -e .
+super-rsi --help
+```
+
+### Claude Code Plugin Marketplace
+
+```text
+/plugin marketplace add GoatGit/super-rsi
+/plugin install super-rsi@goatgit-super-rsi
 ```
 
 ### Manual Installation
@@ -192,6 +235,7 @@ Strength in a lower tier **never compensates** for failure in a higher tier (`Ti
 
 | Command | Purpose | Key Options |
 |---|---|---|
+| `doctor <repo>` | Check Git/Python readiness, detect stack/monorepo, & print tailored starter commands | `--json` |
 | `init <repo>` | Create `.super-rsi/<run-id>/` (auto-excluded via `.git/info/exclude`) and isolated `main` worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
 | `freeze-eval <run-dir>` | Lock SHA-256 hashes of immutable tests/benchmarks & commands (preserves hashes if `--immutable` omitted) | `--immutable <paths...>`, `--build-cmd`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
 | `baseline <run-dir>` | Run baseline build/test/repro checks & multi-run benchmark stats (writes `rounds/00-baseline-*.log`) | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3), `--timeout` |
@@ -202,7 +246,7 @@ Strength in a lower tier **never compensates** for failure in a higher tier (`Ti
 | `apply-decision <run-dir>` | Commit accepted diff (preserving real git author) OR execute `git reset --hard` + radius shrink | `--round`, `--commit-msg` |
 | `record-review <run-dir>` | Persist Tier 4 independent review status (`approved\|rejected\|degraded`) | `--status`, `--reviewer`, `--notes`, `--branch` |
 | `status <run-dir>` | Show branch Pareto frontier, cuts, rejections, Tier 4 state, & three-exit verdict | `--json` |
-| `report <run-dir>` | Generate merge-readiness evidence packet with live primary-branch drift & blockers | `--branch`, `--json` |
+| `report <run-dir>` | Generate merge-readiness evidence packet, drift check, or GitHub PR verification table | `--branch`, `--json`, `--pr-markdown` |
 | `cleanup <run-dir>` | Remove isolated worktrees, delete temporary `rsi/*` branches, & prune git metadata | `--keep-branch`, `--keep-logs` |
 
 ---
@@ -235,7 +279,9 @@ Super RSI never mutates your active checkout. All state lives under `<repo>/.sup
 
 ## Documentation & Guides
 
-- **[docs/TUTORIAL.md](docs/TUTORIAL.md)** ([中文教程](docs/TUTORIAL.zh-CN.md)) — Three full end-to-end walkthroughs (`perf`, `heal + promote-cut`, `Pareto branches + escalate`) plus low-variance benchmark recipes for Python/Go/Rust/Node.js.
+- **[docs/CASE_STUDIES.md](docs/CASE_STUDIES.md)** — Verified self-bootstrapping metrics (2.21× speedup) and 5,889-test production monorepo findings.
+- **[examples/demo.py](examples/demo.py)** — 10-second 4-act live demo of anti-reward-hacking gates.
+- **[docs/TUTORIAL.md](docs/TUTORIAL.md)** ([中文教程](docs/TUTORIAL.zh-CN.md)) — End-to-end walkthroughs (`perf`, `heal + promote-cut`, `Pareto branches + escalate`, `monorepo harden`) plus low-variance benchmark recipes.
 - **[SKILL.md](SKILL.md)** — Agent execution protocol, bilevel boundary, and hard rules.
 - **[references/gate-model.md](references/gate-model.md)** — Mathematical specification of the four-tier gate and Bootstrap CI.
 - **[references/adversarial-probes.md](references/adversarial-probes.md)** — Column generation & cutting-plane counterexample library.

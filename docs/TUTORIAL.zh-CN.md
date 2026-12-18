@@ -292,23 +292,68 @@ for case in golden:
 
 ---
 
+## 实战四：大型 Monorepo 多轮对抗加固（`harden` 模式，`v0.2+`）
+
+当仓库现有测试已经全绿（例如多包 pnpm/TypeScript 或 Rust Monorepo），希望持续挖掘深层边界 Bug 并逐轮固化回归时：
+
+```bash
+# 1. 一键体检仓库环境并获取推荐启动命令
+python3 "$RSI" doctor "$REPO"
+
+# 2. 使用 --run-root 把 worktree 放到仓库外，避免 1GB+ node_modules/target 干扰仓库扫描器
+python3 "$RSI" init "$REPO" \
+  --mode harden \
+  --run-id mono-harden \
+  --run-root "$HOME/.cache/super-rsi" \
+  --setup-cmd "pnpm install --frozen-lockfile --prefer-offline" \
+  --target "多轮对抗加固解析器与同步边界"
+
+RUN_DIR="$HOME/.cache/super-rsi/mono-harden"
+WT="$RUN_DIR/worktrees/main"
+
+# 3. 冻结测试路径并配置前置构建门控（自动忽略 node_modules / dist 等构建缓存）
+python3 "$RSI" freeze-eval "$RUN_DIR" \
+  --immutable packages/core/src/parser \
+  --build-cmd "pnpm --filter @app/core build" \
+  --test-cmd "pnpm --filter @app/core test"
+
+python3 "$RSI" baseline "$RUN_DIR" --timeout 600
+
+# 4. 构造新对抗反例并强制验证在当前 HEAD 上确实打红（--expect-fail）
+python3 "$RSI" promote-cut "$RUN_DIR" \
+  --path packages/core/src/parser/escape.rsi-cut.test.ts \
+  --cmd "pnpm --filter @app/core exec vitest run src/parser/escape.rsi-cut.test.ts" \
+  --expect-fail
+
+# 5. 登记提案 -> 在 $WT 内修复 -> 外生校验（完整日志写入 rounds/01-*.log）-> 提交
+python3 "$RSI" propose "$RUN_DIR" --round 1 --hypothesis "封堵 Shell 转义绕过" --pred-gain 1.0 --max-files 2 --max-loc 80
+python3 "$RSI" verify "$RUN_DIR" --round 1 --timeout 600 --json
+python3 "$RSI" apply-decision "$RUN_DIR" --round 1
+
+# 6. 记录独立 Tier 4 审查、导出 PR 证据表，并在人类确认合并后一键清理
+python3 "$RSI" record-review "$RUN_DIR" --status approved --reviewer super-code-review --notes "无阻塞缺陷"
+python3 "$RSI" report "$RUN_DIR" --pr-markdown
+python3 "$RSI" cleanup "$RUN_DIR" --keep-branch main --keep-logs
+```
+
+---
+
 ## Tier 4 独立审阅、安全合入与清理
 
 Super RSI 绝不会自动修改你的主分支。当 `status` 返回 `final_ready` 后按以下步骤交付：
 
-1. **查看从基线到胜出支线的完整 diff**：
+1. **生成合并前证据包与主分支漂移检查**：
    ```bash
-   git -C "$REPO" diff <base_sha>..rsi/<run-id>/<winning-branch>
+   python3 "$RSI" report "$RUN_DIR" --pr-markdown
    ```
-2. **执行 Tier 4 独立对抗审查**（如已安装 `super-code-review`，以 `gate` 模式审阅该 diff）。
-3. **人类确认后合入目标分支**：
+2. **执行 Tier 4 独立对抗审查**（如 `super-code-review`）审阅 `git -C "$REPO" diff <base_sha>..rsi/<run-id>/<winning-branch>`，并通过 `record-review --status approved|rejected|degraded` 持久化结论。
+3. **人类明确确认后合入目标分支**：
    ```bash
    git -C "$REPO" merge --no-ff rsi/<run-id>/<winning-branch>
    ```
-4. **清理隔离 worktree 与临时分支**：
+4. **一键清理隔离 worktree 与临时分支**：
    ```bash
-   git -C "$REPO" worktree remove "$REPO/.super-rsi/<run-id>/worktrees/main"
-   git -C "$REPO" branch -d rsi/<run-id>/main
+   python3 "$RSI" cleanup "$RUN_DIR"
    ```
 
 ---
