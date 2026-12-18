@@ -38,12 +38,13 @@ The agent modifying code must never control the acceptance oracle:
 
 Lower tiers never compensate for higher-tier failures. Full formulas are in `references/gate-model.md`.
 
-1. **Tier 1 — Hard Constraints `F(C)` (Pass/Fail)**: zero tampering of `immutable_paths`, frozen `test_cmd` passes, `diff_cmd` equivalence passes, all promoted counterexamples pass, and diff stays inside the declared change budget (unless explicitly declared `pivot`).
+1. **Tier 1 — Hard Constraints `F(C)` (Pass/Fail)**: zero tampering of `immutable_paths` (ignoring build/dependency caches like `node_modules`/`dist`/`target`), optional `build_cmd` passes, frozen `test_cmd` passes, `diff_cmd` equivalence passes, all promoted counterexamples pass, and diff stays inside the declared change budget (unless explicitly declared `pivot`).
 2. **Tier 2 — Trust-Region Gain & Statistical Significance**:
-   - `heal`: `repro_cmd` passes `k/k` runs (`fail_rate` drops to `0`) with `rho_t >= eta1`.
+   - `heal`: `repro_cmd` passes `k/k` runs (`fail_rate` drops to `0`) with `rho_t >= eta1`. If no `repro_cmd` is set, baseline `test_cmd`/`build_cmd` must have actually failed (or a failing cut must be promoted with `--expect-fail`); already-green baselines are rejected.
+   - `harden`: for green-baseline repos—requires promoting at least one failing adversarial cut via `promote-cut --expect-fail`, then fixing all cuts + frozen tests to green (`rho_t >= eta1`). Promoting a new `--expect-fail` cut re-opens the loop for multi-round hardening.
    - `perf` / `joint`: multi-run Bootstrap 95% CI lower bound of relative improvement meets `min_ci_gain` and `rho_t >= eta1`.
 3. **Tier 3 — Proximal Anti-Chattering & Net Value**: measured gain must exceed the proximal complexity penalty `penalty(files, loc, move_type)`. Large refactors (`pivot`) face a stricter barrier than surgical fixes (`keep`/`narrow`).
-4. **Tier 4 — Independent Adversarial Review**: before merging the winning worktree back to the user's branch, run an independent review (prefer `super-code-review` if available) on the final diff.
+4. **Tier 4 — Independent Adversarial Review**: before merging the winning worktree back to the user's branch, run an independent review (prefer `super-code-review` if available) on `git diff <base_sha>..HEAD` and record the verdict with `rsi_loop.py record-review`. If the reviewer subagent fails or hits a turn limit, record `--status degraded` and **stop for human review**—never downgrade Tier 4 to self-review and auto-merge.
 
 ## Three-Exit Stopping Partition
 
@@ -56,19 +57,24 @@ Lower tiers never compensate for higher-tier failures. Full formulas are in `ref
 Resolve `<skill-dir>` to the directory containing this `SKILL.md`:
 
 ```bash
-python3 <skill-dir>/scripts/rsi_loop.py init <repo> --mode perf --target "Cut parser P99 by 30%"
-python3 <skill-dir>/scripts/rsi_loop.py freeze-eval <run-dir> --immutable tests/ bench/ --test-cmd "pytest" --bench-cmd "python3 bench/run.py"
-python3 <skill-dir>/scripts/rsi_loop.py baseline <run-dir> --runs 7 --warmup 2
+python3 <skill-dir>/scripts/rsi_loop.py init <repo> --mode perf --target "Cut parser P99 by 30%" [--run-root ~/.cache/super-rsi/repo] [--setup-cmd "pnpm install --frozen-lockfile --prefer-offline"]
+python3 <skill-dir>/scripts/rsi_loop.py freeze-eval <run-dir> --immutable tests/ bench/ --build-cmd "pnpm build" --test-cmd "pytest" --bench-cmd "python3 bench/run.py"
+python3 <skill-dir>/scripts/rsi_loop.py baseline <run-dir> --runs 7 --warmup 2 --timeout 300
 python3 <skill-dir>/scripts/rsi_loop.py propose <run-dir> --round 1 --branch main --hypothesis "Replace O(n^2) scan with dict index" --pred-gain 0.25 --max-files 2 --max-loc 80 --move-type narrow --alternatives "Keep scan with memoization; Rewrite parser in C"
-python3 <skill-dir>/scripts/rsi_loop.py verify <run-dir> --round 1 --branch main --runs 7 --warmup 2
+python3 <skill-dir>/scripts/rsi_loop.py verify <run-dir> --round 1 --branch main --runs 7 --warmup 2 --timeout 300
 python3 <skill-dir>/scripts/rsi_loop.py apply-decision <run-dir> --round 1
-python3 <skill-dir>/scripts/rsi_loop.py promote-cut <run-dir> --path tests/test_adversarial_r1.py --cmd "pytest tests/test_adversarial_r1.py"
+python3 <skill-dir>/scripts/rsi_loop.py promote-cut <run-dir> --path tests/test_adversarial_r1.py --cmd "pytest tests/test_adversarial_r1.py" [--expect-fail]
+python3 <skill-dir>/scripts/rsi_loop.py record-review <run-dir> --status approved --reviewer super-code-review --notes "No blocking findings"
 python3 <skill-dir>/scripts/rsi_loop.py status <run-dir> --json
+python3 <skill-dir>/scripts/rsi_loop.py report <run-dir>
+python3 <skill-dir>/scripts/rsi_loop.py cleanup <run-dir> [--keep-branch main] [--keep-logs]
 ```
 
 ## Hard Rules
 
-- Never merge a worktree into the user's primary branch without explicit user confirmation; present the verified diff and evidence packet first.
+- Never merge a worktree into the user's primary branch without explicit user confirmation; run `rsi_loop.py report <run-dir>` and present the verified diff, drift check, and evidence packet first.
+- Never downgrade a blocked or timed-out Tier 4 independent reviewer into self-review and auto-merge; record `record-review --status degraded` and hand off to the user.
+- Never re-run `verify` on an already-applied round; start `round + 1` so audit logs remain immutable.
 - Never keep a zero-gain or unverified refactor ("cleaner code" without passing Tier 1–3 is a null step and must roll back).
 - Never claim a speedup from a single run or unisolated noisy run; cite median, 95% Bootstrap CI lower bound, sample count, and `rho_t`.
 - Never silence errors, skip tests, relax tolerances, or weaken assertions to pass Tier 1.

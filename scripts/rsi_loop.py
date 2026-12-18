@@ -11,18 +11,44 @@ import math
 import os
 import random
 import re
+import shutil
 import statistics
 import subprocess
 import sys
+import time
 from pathlib import Path
 
-MODES = ("heal", "perf", "joint")
+MODES = ("heal", "perf", "joint", "harden")
 DIRECTIONS = ("lower", "higher")
 MOVE_TYPES = ("keep", "narrow", "pivot")
+REVIEW_STATUSES = ("approved", "rejected", "degraded")
 SAFE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 NUMBER_RE = re.compile(r"[-+]?(?:\d+\.\d+|\d+\.?|\.\d+)(?:[eE][-+]?\d+)?")
-IGNORED_HASH_PARTS = {"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git", ".super-rsi"}
-IGNORED_HASH_SUFFIXES = (".pyc", ".pyo", ".DS_Store")
+LOG_TAIL_CHARS = 2000
+
+IGNORED_HASH_PARTS = {
+    "__pycache__",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".git",
+    ".super-rsi",
+    "node_modules",
+    ".vite",
+    ".turbo",
+    ".next",
+    ".nuxt",
+    ".parcel-cache",
+    ".svelte-kit",
+    "dist",
+    "build",
+    "out",
+    "target",
+    ".wrangler",
+    ".venv",
+    "venv",
+}
+IGNORED_HASH_SUFFIXES = (".pyc", ".pyo", ".DS_Store", ".tsbuildinfo")
 
 PROXIMAL_SCALE = {
     "keep": 0.02,
@@ -67,22 +93,88 @@ def run_git(
     return proc
 
 
-def _default_commit_env() -> dict[str, str]:
-    return {
-        "GIT_AUTHOR_NAME": os.environ.get("GIT_AUTHOR_NAME", "super-rsi"),
-        "GIT_AUTHOR_EMAIL": os.environ.get("GIT_AUTHOR_EMAIL", "super-rsi@local"),
-        "GIT_COMMITTER_NAME": os.environ.get("GIT_COMMITTER_NAME", "super-rsi"),
-        "GIT_COMMITTER_EMAIL": os.environ.get("GIT_COMMITTER_EMAIL", "super-rsi@local"),
-    }
+def _resolve_commit_env(worktree: Path) -> dict[str, str]:
+    """Preserve configured git author/committer identity; fall back only if unset."""
+    env: dict[str, str] = {}
+    cfg_name = run_git(worktree, ["config", "user.name"], check=False).stdout.strip()
+    cfg_email = run_git(worktree, ["config", "user.email"], check=False).stdout.strip()
+    if not os.environ.get("GIT_AUTHOR_NAME") and not cfg_name:
+        env["GIT_AUTHOR_NAME"] = "super-rsi"
+    if not os.environ.get("GIT_AUTHOR_EMAIL") and not cfg_email:
+        env["GIT_AUTHOR_EMAIL"] = "super-rsi@local"
+    if not os.environ.get("GIT_COMMITTER_NAME") and not cfg_name:
+        env["GIT_COMMITTER_NAME"] = "super-rsi"
+    if not os.environ.get("GIT_COMMITTER_EMAIL") and not cfg_email:
+        env["GIT_COMMITTER_EMAIL"] = "super-rsi@local"
+    return env
+
+
+def _ensure_git_info_exclude(repo_root: Path, pattern: str = ".super-rsi/") -> bool:
+    """Add pattern to <git-common-dir>/info/exclude without touching user's .gitignore."""
+    proc = run_git(repo_root, ["rev-parse", "--git-common-dir"], check=False)
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return False
+    common_dir = Path(proc.stdout.strip())
+    if not common_dir.is_absolute():
+        common_dir = (repo_root / common_dir).resolve()
+    exclude_file = common_dir / "info" / "exclude"
+    try:
+        exclude_file.parent.mkdir(parents=True, exist_ok=True)
+        existing = exclude_file.read_text(encoding="utf-8") if exclude_file.exists() else ""
+        lines = [line.strip() for line in existing.splitlines()]
+        if pattern in lines or pattern.rstrip("/") in lines:
+            return False
+        sep = "" if (not existing or existing.endswith("\n")) else "\n"
+        exclude_file.write_text(existing + sep + pattern + "\n", encoding="utf-8")
+        return True
+    except OSError:
+        return False
 
 
 def run_shell_cmd(cwd: Path, cmd: str, timeout: int = 300) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(cmd, cwd=str(cwd), shell=True, text=True, capture_output=True, timeout=timeout, check=False)
+        return subprocess.run(
+            cmd,
+            cwd=str(cwd),
+            shell=True,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
     except subprocess.TimeoutExpired as exc:
         out = exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
         err = exc.stderr.decode("utf-8", errors="replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
-        return subprocess.CompletedProcess(args=cmd, returncode=124, stdout=out, stderr=(err + f"\ncommand timed out after {timeout}s").strip())
+        return subprocess.CompletedProcess(
+            args=cmd,
+            returncode=124,
+            stdout=out,
+            stderr=(err + f"\ncommand timed out after {timeout}s").strip(),
+        )
+
+
+def _cmd_tail(proc: subprocess.CompletedProcess[str], limit: int = LOG_TAIL_CHARS) -> str:
+    parts: list[str] = []
+    if proc.stdout and proc.stdout.strip():
+        parts.append(proc.stdout.strip())
+    if proc.stderr and proc.stderr.strip():
+        parts.append(proc.stderr.strip())
+    combined = "\n".join(parts)
+    if len(combined) <= limit:
+        return combined
+    return combined[-limit:]
+
+
+def _write_cmd_log(log_path: Path, cmd: str, proc: subprocess.CompletedProcess[str]) -> str:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    body = (
+        f"$ {cmd}\n"
+        f"exit_code={proc.returncode}\n"
+        f"--- stdout ---\n{proc.stdout or ''}\n"
+        f"--- stderr ---\n{proc.stderr or ''}\n"
+    )
+    log_path.write_text(body, encoding="utf-8")
+    return str(log_path)
 
 
 def state_path(run_dir: Path) -> Path:
@@ -247,7 +339,11 @@ def bootstrap_relative_improvement(
         bm = b[nb_mid] if nb_odd else 0.5 * (b[nb_mid - 1] + b[nb_mid])
         cm = c[nc_mid] if nc_odd else 0.5 * (c[nc_mid - 1] + c[nc_mid])
         denom = abs(bm)
-        append(relative_improvement(bm, cm, direction) if denom <= 1e-12 else ((bm - cm) / denom if is_lower else (cm - bm) / denom))
+        append(
+            relative_improvement(bm, cm, direction)
+            if denom <= 1e-12
+            else ((bm - cm) / denom if is_lower else (cm - bm) / denom)
+        )
     gains.sort()
     lo_idx = max(0, int(0.025 * len(gains)))
     hi_idx = min(len(gains) - 1, int(0.975 * len(gains)))
@@ -275,6 +371,15 @@ def _is_ignored_artifact_path(rel_path: str) -> bool:
     if any(part in IGNORED_HASH_PARTS for part in parts):
         return True
     return rel_path.endswith(IGNORED_HASH_SUFFIXES)
+
+
+def _is_binary_file(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            chunk = handle.read(8192)
+        return b"\x00" in chunk
+    except OSError:
+        return True
 
 
 def collect_worktree_diff_stats(worktree: Path) -> dict[str, object]:
@@ -308,10 +413,13 @@ def collect_worktree_diff_stats(worktree: Path) -> dict[str, object]:
         files_changed.add(rel)
         target = worktree / rel
         if target.is_file():
-            try:
-                loc_changed += len(target.read_text(encoding="utf-8", errors="replace").splitlines())
-            except OSError:
+            if _is_binary_file(target):
                 loc_changed += 1
+            else:
+                try:
+                    loc_changed += len(target.read_text(encoding="utf-8", errors="replace").splitlines())
+                except OSError:
+                    loc_changed += 1
     return {
         "files_changed": len(files_changed),
         "loc_changed": loc_changed,
@@ -326,16 +434,17 @@ def run_benchmark_series(
     runs: int,
     warmup: int,
     metric_regex: str | None,
+    timeout: int = 300,
 ) -> tuple[list[float], str | None]:
     for _ in range(max(0, warmup)):
-        warm = run_shell_cmd(worktree, bench_cmd)
+        warm = run_shell_cmd(worktree, bench_cmd, timeout=timeout)
         if warm.returncode != 0:
-            return [], f"benchmark warmup failed (exit {warm.returncode}): {(warm.stderr or warm.stdout).strip()[:240]}"
+            return [], f"benchmark warmup failed (exit {warm.returncode}): {_cmd_tail(warm, 500)}"
     samples: list[float] = []
     for idx in range(max(1, runs)):
-        proc = run_shell_cmd(worktree, bench_cmd)
+        proc = run_shell_cmd(worktree, bench_cmd, timeout=timeout)
         if proc.returncode != 0:
-            return [], f"benchmark run {idx + 1} failed (exit {proc.returncode}): {(proc.stderr or proc.stdout).strip()[:240]}"
+            return [], f"benchmark run {idx + 1} failed (exit {proc.returncode}): {_cmd_tail(proc, 500)}"
         try:
             val = parse_metric_value(proc.stdout + "\n" + proc.stderr, metric_regex)
         except ValueError as exc:
@@ -344,19 +453,28 @@ def run_benchmark_series(
     return samples, None
 
 
-def run_repro_series(worktree: Path, repro_cmd: str, runs: int) -> dict[str, object]:
+def run_repro_series(
+    worktree: Path,
+    repro_cmd: str,
+    runs: int,
+    *,
+    timeout: int = 300,
+    log_path: Path | None = None,
+) -> dict[str, object]:
     passes = 0
     fails = 0
     last_err = ""
+    last_proc: subprocess.CompletedProcess[str] | None = None
     for _ in range(max(1, runs)):
-        proc = run_shell_cmd(worktree, repro_cmd)
+        proc = run_shell_cmd(worktree, repro_cmd, timeout=timeout)
+        last_proc = proc
         if proc.returncode == 0:
             passes += 1
         else:
             fails += 1
-            last_err = (proc.stderr or proc.stdout).strip()[:240]
+            last_err = _cmd_tail(proc, LOG_TAIL_CHARS)
     total = passes + fails
-    return {
+    res: dict[str, object] = {
         "runs": total,
         "passes": passes,
         "fails": fails,
@@ -364,16 +482,31 @@ def run_repro_series(worktree: Path, repro_cmd: str, runs: int) -> dict[str, obj
         "pass_rate": round(passes / total, 6) if total else 0.0,
         "last_failure": last_err,
     }
+    if log_path is not None and last_proc is not None:
+        res["log"] = _write_cmd_log(log_path, repro_cmd, last_proc)
+    return res
 
 
 def branch_worktree_path(state: dict[str, object], branch: str) -> Path:
     branches = state.get("branches", {})
     if not isinstance(branches, dict) or branch not in branches:
-        raise SystemExit(f"ERROR: unknown branch '{branch}'; available: {', '.join(sorted(branches.keys())) if isinstance(branches, dict) else 'none'}")
+        avail = ", ".join(sorted(branches.keys())) if isinstance(branches, dict) else "none"
+        raise SystemExit(f"ERROR: unknown branch '{branch}'; available: {avail}")
     entry = branches[branch]
     if not isinstance(entry, dict) or not entry.get("worktree"):
         raise SystemExit(f"ERROR: branch '{branch}' has no worktree recorded")
     return Path(str(entry["worktree"]))
+
+
+def _run_setup_hook(worktree: Path, setup_cmd: str | None, timeout: int) -> dict[str, object] | None:
+    if not setup_cmd:
+        return None
+    t0 = time.monotonic()
+    proc = run_shell_cmd(worktree, setup_cmd, timeout=timeout)
+    elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+    if proc.returncode != 0:
+        raise SystemExit(f"ERROR: --setup-cmd failed (exit {proc.returncode}): {_cmd_tail(proc, 1000)}")
+    return {"cmd": setup_cmd, "returncode": proc.returncode, "duration_ms": elapsed_ms}
 
 
 def cmd_init(args: argparse.Namespace) -> None:
@@ -382,13 +515,35 @@ def cmd_init(args: argparse.Namespace) -> None:
         raise SystemExit(f"ERROR: repository does not exist: {repo}")
     top_proc = run_git(repo, ["rev-parse", "--show-toplevel"])
     repo_root = Path(top_proc.stdout.strip()).resolve()
-    base_sha = run_git(repo_root, ["rev-parse", "HEAD"]).stdout.strip()
+    base_ref = args.base_ref or "HEAD"
+    base_sha = run_git(repo_root, ["rev-parse", "--verify", f"{base_ref}^{{commit}}"]).stdout.strip()
 
     raw_run_id = args.run_id or f"{dt.date.today().isoformat()}-{args.mode}"
     run_id = validate_safe_name(raw_run_id, "run-id")
-    run_dir = (repo_root / ".super-rsi" / run_id).resolve()
+    if args.run_root:
+        run_base = Path(args.run_root).expanduser().resolve()
+        run_dir = (run_base / run_id).resolve()
+    else:
+        run_dir = (repo_root / ".super-rsi" / run_id).resolve()
     if run_dir.exists():
         raise SystemExit(f"ERROR: run directory already exists: {run_dir}")
+
+    # Add .super-rsi/ to local git info/exclude when run_dir lives inside repo_root
+    excluded_added = False
+    if repo_root in run_dir.parents:
+        excluded_added = _ensure_git_info_exclude(repo_root, ".super-rsi/")
+
+    # Warn if primary working tree has uncommitted edits not present in base_sha
+    init_warnings: list[str] = []
+    dirty_proc = run_git(repo_root, ["status", "--porcelain"], check=False)
+    dirty_lines = [
+        ln for ln in dirty_proc.stdout.splitlines() if ln.strip() and not ln.strip().endswith(".super-rsi/") and not ln.strip().endswith(".super-rsi")
+    ]
+    if dirty_lines:
+        init_warnings.append(
+            f"primary_worktree_dirty: {len(dirty_lines)} uncommitted path(s) in {repo_root} are NOT included in the isolated worktree (branched from {base_sha[:8]})"
+        )
+
     (run_dir / "rounds").mkdir(parents=True, exist_ok=True)
     worktrees_root = run_dir / "worktrees"
     worktrees_root.mkdir(parents=True, exist_ok=True)
@@ -397,11 +552,14 @@ def cmd_init(args: argparse.Namespace) -> None:
     git_branch = f"rsi/{run_id}/main"
     run_git(repo_root, ["worktree", "add", "-b", git_branch, str(main_wt), base_sha])
 
+    setup_result = _run_setup_hook(main_wt, args.setup_cmd, timeout=args.timeout)
+
     state: dict[str, object] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "run_id": run_id,
         "created_at": utc_now(),
         "repo_root": str(repo_root),
+        "base_ref": base_ref,
         "base_sha": base_sha,
         "mode": args.mode,
         "target": args.target,
@@ -412,9 +570,12 @@ def cmd_init(args: argparse.Namespace) -> None:
         "shrink_factor": args.shrink_factor,
         "max_branches": args.max_branches,
         "max_null_steps": args.max_null_steps,
+        "setup_cmd": args.setup_cmd,
+        "init_warnings": init_warnings,
         "frozen_eval": {
             "immutable_paths": [],
             "hashes": {},
+            "build_cmd": None,
             "test_cmd": None,
             "bench_cmd": None,
             "diff_cmd": None,
@@ -433,35 +594,54 @@ def cmd_init(args: argparse.Namespace) -> None:
                 "accepted_rounds": 0,
                 "best_gain": 0.0,
                 "repro_fixed": False,
+                "pending_red_cuts": [],
                 "last_gate": None,
             }
         },
         "rounds": {},
         "rejected_history": [],
+        "tier_4_review": {
+            "status": "pending",
+            "reviewer": None,
+            "notes": None,
+            "branch": None,
+            "head_sha": None,
+            "updated_at": None,
+        },
     }
     save_state(run_dir, state)
-    print(json.dumps({"run_dir": str(run_dir), "worktree": str(main_wt), "base_sha": base_sha}, ensure_ascii=False))
+    out = {
+        "run_dir": str(run_dir),
+        "worktree": str(main_wt),
+        "base_sha": base_sha,
+        "git_info_exclude_updated": excluded_added,
+        "setup_result": setup_result,
+        "warnings": init_warnings,
+    }
+    print(json.dumps(out, ensure_ascii=False))
 
 
 def cmd_freeze_eval(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).expanduser().resolve()
     state = load_state(run_dir)
     main_wt = branch_worktree_path(state, "main")
-
-    immutable_paths: list[str] = []
-    for raw_path in args.immutable or []:
-        norm_rel, _target = resolve_contained_path(main_wt, raw_path)
-        if norm_rel not in immutable_paths:
-            immutable_paths.append(norm_rel)
-
-    hashes, missing = collect_path_hashes(main_wt, immutable_paths)
-    if missing:
-        raise SystemExit(f"ERROR: cannot freeze missing path(s): {', '.join(missing)}")
-
     frozen = state["frozen_eval"]
     assert isinstance(frozen, dict)
-    frozen["immutable_paths"] = immutable_paths
-    frozen["hashes"] = hashes
+
+    if args.immutable is not None:
+        immutable_paths: list[str] = []
+        for raw_path in args.immutable:
+            norm_rel, _target = resolve_contained_path(main_wt, raw_path)
+            if norm_rel not in immutable_paths:
+                immutable_paths.append(norm_rel)
+        hashes, missing = collect_path_hashes(main_wt, immutable_paths)
+        if missing:
+            raise SystemExit(f"ERROR: cannot freeze missing path(s): {', '.join(missing)}")
+        frozen["immutable_paths"] = immutable_paths
+        frozen["hashes"] = hashes
+
+    if args.build_cmd is not None:
+        frozen["build_cmd"] = args.build_cmd
     if args.test_cmd is not None:
         frozen["test_cmd"] = args.test_cmd
     if args.bench_cmd is not None:
@@ -472,16 +652,18 @@ def cmd_freeze_eval(args: argparse.Namespace) -> None:
         frozen["repro_cmd"] = args.repro_cmd
     if args.metric_regex is not None:
         frozen["metric_regex"] = args.metric_regex
+
     save_state(run_dir, state)
     print(
         json.dumps(
             {
-                "frozen_file_count": len(hashes),
-                "immutable_paths": immutable_paths,
-                "test_cmd": frozen["test_cmd"],
-                "bench_cmd": frozen["bench_cmd"],
-                "diff_cmd": frozen["diff_cmd"],
-                "repro_cmd": frozen["repro_cmd"],
+                "frozen_file_count": len(frozen.get("hashes", {})),
+                "immutable_paths": frozen.get("immutable_paths", []),
+                "build_cmd": frozen.get("build_cmd"),
+                "test_cmd": frozen.get("test_cmd"),
+                "bench_cmd": frozen.get("bench_cmd"),
+                "diff_cmd": frozen.get("diff_cmd"),
+                "repro_cmd": frozen.get("repro_cmd"),
             },
             ensure_ascii=False,
             indent=2,
@@ -495,17 +677,75 @@ def cmd_baseline(args: argparse.Namespace) -> None:
     main_wt = branch_worktree_path(state, "main")
     frozen = state["frozen_eval"]
     assert isinstance(frozen, dict)
+    mode = str(state["mode"])
+    rounds_dir = run_dir / "rounds"
+    rounds_dir.mkdir(parents=True, exist_ok=True)
 
     baseline_record: dict[str, object] = {"captured_at": utc_now(), "warnings": []}
     warnings: list[str] = []
 
+    build_info: dict[str, object] | None = None
+    build_cmd = frozen.get("build_cmd")
+    if build_cmd:
+        t0 = time.monotonic()
+        b_proc = run_shell_cmd(main_wt, str(build_cmd), timeout=args.timeout)
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        b_log = _write_cmd_log(rounds_dir / "00-baseline-build.log", str(build_cmd), b_proc)
+        build_info = {
+            "returncode": b_proc.returncode,
+            "passed": b_proc.returncode == 0,
+            "duration_ms": elapsed_ms,
+            "log": b_log,
+            "tail": _cmd_tail(b_proc, LOG_TAIL_CHARS),
+        }
+        baseline_record["build"] = build_info
+        if b_proc.returncode != 0 and mode in ("perf", "joint"):
+            raise SystemExit(f"ERROR: baseline build_cmd failed (exit {b_proc.returncode}); see {b_log}")
+
+    test_info: dict[str, object] | None = None
+    test_cmd = frozen.get("test_cmd")
+    if test_cmd:
+        t0 = time.monotonic()
+        t_proc = run_shell_cmd(main_wt, str(test_cmd), timeout=args.timeout)
+        elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+        t_log = _write_cmd_log(rounds_dir / "00-baseline-test.log", str(test_cmd), t_proc)
+        test_info = {
+            "returncode": t_proc.returncode,
+            "passed": t_proc.returncode == 0,
+            "duration_ms": elapsed_ms,
+            "log": t_log,
+            "tail": _cmd_tail(t_proc, LOG_TAIL_CHARS),
+        }
+        baseline_record["test"] = test_info
+        if mode == "harden" and not test_info["passed"]:
+            warnings.append("harden_baseline_red: frozen test_cmd already fails on baseline; consider --mode heal first")
+
+    repro_stats: dict[str, object] | None = None
     repro_cmd = args.repro_cmd or frozen.get("repro_cmd")
     if repro_cmd:
         frozen["repro_cmd"] = str(repro_cmd)
-        repro_stats = run_repro_series(main_wt, str(repro_cmd), args.repro_runs)
+        repro_stats = run_repro_series(
+            main_wt,
+            str(repro_cmd),
+            args.repro_runs,
+            timeout=args.timeout,
+            log_path=rounds_dir / "00-baseline-repro.log",
+        )
         baseline_record["repro"] = repro_stats
         if float(repro_stats["fail_rate"]) <= 0.0:
             warnings.append("repro_cmd never failed on baseline; confirm the bug actually reproduces before patching")
+
+    has_failing_signal = bool(
+        (repro_stats is not None and float(repro_stats["fail_rate"]) > 0.0)
+        or (not repro_cmd and test_info is not None and not bool(test_info["passed"]))
+        or (not repro_cmd and build_info is not None and not bool(build_info["passed"]))
+    )
+    baseline_record["has_failing_signal"] = has_failing_signal
+    if mode == "heal" and not has_failing_signal:
+        warnings.append(
+            "baseline_already_green: heal mode observed no failing repro_cmd or failing test_cmd/build_cmd on baseline; "
+            "provide a failing --repro-cmd, promote a failing cut (--expect-fail), or use --mode harden"
+        )
 
     bench_cmd = frozen.get("bench_cmd")
     if bench_cmd:
@@ -515,6 +755,7 @@ def cmd_baseline(args: argparse.Namespace) -> None:
             runs=args.runs,
             warmup=args.warmup,
             metric_regex=frozen.get("metric_regex") if isinstance(frozen.get("metric_regex"), str) else None,
+            timeout=args.timeout,
         )
         if err:
             raise SystemExit(f"ERROR: baseline benchmark failed: {err}")
@@ -525,13 +766,13 @@ def cmd_baseline(args: argparse.Namespace) -> None:
             warnings.append(
                 f"noisy_baseline: benchmark CV={stats['cv']:.4f} exceeds max_cv={args.max_cv:.4f}; stabilize harness before trusting small gains"
             )
-    elif state["mode"] in ("perf", "joint"):
+    elif mode in ("perf", "joint"):
         raise SystemExit("ERROR: perf/joint mode requires --bench-cmd configured via freeze-eval before baseline")
 
     baseline_record["warnings"] = warnings
     state["baseline"] = baseline_record
     save_state(run_dir, state)
-    (run_dir / "rounds" / "00-baseline.json").write_text(
+    (rounds_dir / "00-baseline.json").write_text(
         json.dumps(baseline_record, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
@@ -552,25 +793,37 @@ def cmd_branch(args: argparse.Namespace) -> None:
     source_name = args.from_branch
     if source_name not in branches:
         raise SystemExit(f"ERROR: source branch '{source_name}' does not exist")
-    source_sha = str(branches[source_name]["head_sha"])
+    source_info = branches[source_name]
+    assert isinstance(source_info, dict)
+    source_sha = str(source_info["head_sha"])
     repo_root = Path(str(state["repo_root"]))
     run_id = str(state["run_id"])
     wt_path = run_dir / "worktrees" / new_name
     git_branch = f"rsi/{run_id}/{new_name}"
     run_git(repo_root, ["worktree", "add", "-b", git_branch, str(wt_path), source_sha])
+
+    setup_cmd = None if args.skip_setup else (state.get("setup_cmd") if isinstance(state.get("setup_cmd"), str) else None)
+    setup_result = _run_setup_hook(wt_path, setup_cmd, timeout=args.timeout)
+
     branches[new_name] = {
         "git_branch": git_branch,
         "worktree": str(wt_path),
         "head_sha": source_sha,
-        "trust_radius": float(branches[source_name].get("trust_radius", 1.0)),
+        "trust_radius": float(source_info.get("trust_radius", 1.0)),
         "consecutive_null_steps": 0,
-        "accepted_rounds": int(branches[source_name].get("accepted_rounds", 0)),
-        "best_gain": float(branches[source_name].get("best_gain", 0.0)),
-        "repro_fixed": bool(branches[source_name].get("repro_fixed", False)),
+        "accepted_rounds": int(source_info.get("accepted_rounds", 0)),
+        "best_gain": float(source_info.get("best_gain", 0.0)),
+        "repro_fixed": bool(source_info.get("repro_fixed", False)),
+        "pending_red_cuts": list(source_info.get("pending_red_cuts", [])),
         "last_gate": None,
     }
     save_state(run_dir, state)
-    print(json.dumps({"branch": new_name, "worktree": str(wt_path), "from_sha": source_sha}, ensure_ascii=False))
+    print(
+        json.dumps(
+            {"branch": new_name, "worktree": str(wt_path), "from_sha": source_sha, "setup_result": setup_result},
+            ensure_ascii=False,
+        )
+    )
 
 
 def cmd_propose(args: argparse.Namespace) -> None:
@@ -578,6 +831,13 @@ def cmd_propose(args: argparse.Namespace) -> None:
     state = load_state(run_dir)
     if args.round < 1:
         raise SystemExit("ERROR: --round must be a positive integer")
+    rounds = state.setdefault("rounds", {})
+    assert isinstance(rounds, dict)
+    existing = rounds.get(str(args.round))
+    if isinstance(existing, dict) and existing.get("applied"):
+        raise SystemExit(
+            f"ERROR: round {args.round} has already been applied; cannot overwrite its proposal. Start round {args.round + 1}."
+        )
     if args.pred_gain <= 0.0 or not math.isfinite(args.pred_gain):
         raise SystemExit("ERROR: --pred-gain must be a positive finite number")
     branch = args.branch
@@ -597,8 +857,6 @@ def cmd_propose(args: argparse.Namespace) -> None:
     }
     proposal_path = run_dir / "rounds" / f"{args.round:02d}-proposal.json"
     proposal_path.write_text(json.dumps(proposal, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    rounds = state.setdefault("rounds", {})
-    assert isinstance(rounds, dict)
     rounds[str(args.round)] = {"proposal": str(proposal_path), "branch": branch, "gate": None, "applied": False}
     save_state(run_dir, state)
     print(json.dumps(proposal, ensure_ascii=False, indent=2))
@@ -612,11 +870,20 @@ def cmd_promote_cut(args: argparse.Namespace) -> None:
     if not target.exists() or not target.is_file():
         raise SystemExit(f"ERROR: counterexample file does not exist in branch '{args.branch}': {norm_rel}")
 
+    expect_fail_verified = False
+    if args.expect_fail:
+        probe = run_shell_cmd(branch_wt, args.cmd, timeout=args.timeout)
+        if probe.returncode == 0:
+            raise SystemExit(
+                f"ERROR: --expect-fail cut '{norm_rel}' already passed on branch '{args.branch}'; "
+                f"a separating cut must reproduce a failure before patching"
+            )
+        expect_fail_verified = True
+
     content = target.read_bytes()
     file_sha = hashlib.sha256(content).hexdigest()
     branches = state["branches"]
     assert isinstance(branches, dict)
-    c_env = _default_commit_env()
     for b_name, b_info in branches.items():
         if not isinstance(b_info, dict):
             continue
@@ -627,8 +894,18 @@ def cmd_promote_cut(args: argparse.Namespace) -> None:
             dest.write_bytes(content)
         run_git(other_wt, ["add", "--", norm_rel])
         if run_git(other_wt, ["diff", "--cached", "--quiet", "--", norm_rel], check=False).returncode != 0:
-            run_git(other_wt, ["commit", "--only", "-m", f"super-rsi: promote adversarial cut {norm_rel}", "--", norm_rel], env=c_env)
+            run_git(
+                other_wt,
+                ["commit", "--only", "-m", f"super-rsi: promote adversarial cut {norm_rel}", "--", norm_rel],
+                env=_resolve_commit_env(other_wt),
+            )
             b_info["head_sha"] = run_git(other_wt, ["rev-parse", "HEAD"]).stdout.strip()
+        if expect_fail_verified:
+            pending = b_info.setdefault("pending_red_cuts", [])
+            assert isinstance(pending, list)
+            if norm_rel not in pending:
+                pending.append(norm_rel)
+            b_info["repro_fixed"] = False
 
     frozen = state["frozen_eval"]
     assert isinstance(frozen, dict)
@@ -639,20 +916,52 @@ def cmd_promote_cut(args: argparse.Namespace) -> None:
     if norm_rel not in imm_paths:
         imm_paths.append(norm_rel)
     hashes[norm_rel] = file_sha
-    cuts.append({"path": norm_rel, "cmd": args.cmd, "sha256": file_sha, "promoted_at": utc_now()})
+    cuts.append(
+        {
+            "path": norm_rel,
+            "cmd": args.cmd,
+            "sha256": file_sha,
+            "expect_fail_verified": expect_fail_verified,
+            "promoted_at": utc_now(),
+        }
+    )
     save_state(run_dir, state)
-    print(json.dumps({"promoted_cut": norm_rel, "cmd": args.cmd, "sha256": file_sha}, ensure_ascii=False, indent=2))
+    print(
+        json.dumps(
+            {
+                "promoted_cut": norm_rel,
+                "cmd": args.cmd,
+                "sha256": file_sha,
+                "expect_fail_verified": expect_fail_verified,
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 def cmd_verify(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).expanduser().resolve()
     state = load_state(run_dir)
+    rounds = state.setdefault("rounds", {})
+    assert isinstance(rounds, dict)
+    existing_round = rounds.get(str(args.round))
+    if isinstance(existing_round, dict) and existing_round.get("applied"):
+        raise SystemExit(
+            f"ERROR: round {args.round} has already been applied; refusing to overwrite {args.round:02d}-gate.json. "
+            f"Start round {args.round + 1} instead."
+        )
+
     proposal_path = run_dir / "rounds" / f"{args.round:02d}-proposal.json"
     if not proposal_path.exists():
         raise SystemExit(f"ERROR: missing proposal for round {args.round}; run 'propose' before 'verify'")
     proposal = json.loads(proposal_path.read_text(encoding="utf-8"))
     branch = args.branch or str(proposal["branch"])
     worktree = branch_worktree_path(state, branch)
+    branches = state["branches"]
+    assert isinstance(branches, dict)
+    b_info = branches[branch]
+    assert isinstance(b_info, dict)
     frozen = state["frozen_eval"]
     baseline = state.get("baseline")
     assert isinstance(frozen, dict)
@@ -664,6 +973,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
     eta = float(state.get("eta", 0.5))
     move_type = str(proposal["move_type"])
     pred_gain = float(proposal["pred_gain"])
+    rounds_dir = run_dir / "rounds"
+    rprefix = f"{args.round:02d}"
 
     tier1_errors: list[str] = []
     tier2_errors: list[str] = []
@@ -691,34 +1002,63 @@ def cmd_verify(args: argparse.Namespace) -> None:
                 f"change_budget_exceeded: loc_changed={loc_changed} > max_loc={proposal['max_loc']}"
             )
 
+    build_cmd = frozen.get("build_cmd")
+    build_result: dict[str, object] | None = None
+    if build_cmd:
+        proc = run_shell_cmd(worktree, str(build_cmd), timeout=args.timeout)
+        b_log = _write_cmd_log(rounds_dir / f"{rprefix}-build.log", str(build_cmd), proc)
+        build_result = {"returncode": proc.returncode, "log": b_log, "tail": _cmd_tail(proc, LOG_TAIL_CHARS)}
+        if proc.returncode != 0:
+            tier1_errors.append(f"build_failed: exit {proc.returncode}")
+
     test_cmd = frozen.get("test_cmd")
     test_result: dict[str, object] | None = None
     if test_cmd:
-        proc = run_shell_cmd(worktree, str(test_cmd))
-        test_result = {"returncode": proc.returncode, "tail": (proc.stderr or proc.stdout).strip()[-240:]}
+        proc = run_shell_cmd(worktree, str(test_cmd), timeout=args.timeout)
+        t_log = _write_cmd_log(rounds_dir / f"{rprefix}-test.log", str(test_cmd), proc)
+        test_result = {"returncode": proc.returncode, "log": t_log, "tail": _cmd_tail(proc, LOG_TAIL_CHARS)}
         if proc.returncode != 0:
             tier1_errors.append(f"test_cmd_failed: exit {proc.returncode}")
 
     diff_cmd = frozen.get("diff_cmd")
     diff_result: dict[str, object] | None = None
     if diff_cmd:
-        proc = run_shell_cmd(worktree, str(diff_cmd))
-        diff_result = {"returncode": proc.returncode, "tail": (proc.stderr or proc.stdout).strip()[-240:]}
+        proc = run_shell_cmd(worktree, str(diff_cmd), timeout=args.timeout)
+        d_log = _write_cmd_log(rounds_dir / f"{rprefix}-diff.log", str(diff_cmd), proc)
+        diff_result = {"returncode": proc.returncode, "log": d_log, "tail": _cmd_tail(proc, LOG_TAIL_CHARS)}
         if proc.returncode != 0:
             tier1_errors.append(f"diff_equivalence_failed: exit {proc.returncode}")
 
     cut_results: list[dict[str, object]] = []
-    for cut in frozen.get("promoted_cuts", []):
+    for idx, cut in enumerate(frozen.get("promoted_cuts", []), start=1):
         if not isinstance(cut, dict) or not cut.get("cmd"):
             continue
-        proc = run_shell_cmd(worktree, str(cut["cmd"]))
-        cut_results.append({"path": cut.get("path"), "cmd": cut.get("cmd"), "returncode": proc.returncode})
+        proc = run_shell_cmd(worktree, str(cut["cmd"]), timeout=args.timeout)
+        c_log = _write_cmd_log(rounds_dir / f"{rprefix}-cut-{idx:02d}.log", str(cut["cmd"]), proc)
+        cut_results.append(
+            {
+                "path": cut.get("path"),
+                "cmd": cut.get("cmd"),
+                "returncode": proc.returncode,
+                "log": c_log,
+                "tail": _cmd_tail(proc, LOG_TAIL_CHARS) if proc.returncode != 0 else "",
+            }
+        )
         if proc.returncode != 0:
             tier1_errors.append(f"promoted_cut_failed: {cut.get('path')} (exit {proc.returncode})")
 
     if args.adversarial_cmd:
-        proc = run_shell_cmd(worktree, args.adversarial_cmd)
-        cut_results.append({"path": "round_adversarial", "cmd": args.adversarial_cmd, "returncode": proc.returncode})
+        proc = run_shell_cmd(worktree, args.adversarial_cmd, timeout=args.timeout)
+        a_log = _write_cmd_log(rounds_dir / f"{rprefix}-adversarial.log", args.adversarial_cmd, proc)
+        cut_results.append(
+            {
+                "path": "round_adversarial",
+                "cmd": args.adversarial_cmd,
+                "returncode": proc.returncode,
+                "log": a_log,
+                "tail": _cmd_tail(proc, LOG_TAIL_CHARS) if proc.returncode != 0 else "",
+            }
+        )
         if proc.returncode != 0:
             tier1_errors.append(f"active_separating_cut: adversarial command failed (exit {proc.returncode})")
 
@@ -730,29 +1070,50 @@ def cmd_verify(args: argparse.Namespace) -> None:
     actual_gain = 0.0
     rho_t = 0.0
     repro_fixed = False
+    pending_red_cuts = [str(p) for p in b_info.get("pending_red_cuts", [])] if isinstance(b_info.get("pending_red_cuts"), list) else []
 
     if tier1_pass:
         heal_gain: float | None = None
         perf_gain: float | None = None
 
         repro_cmd = frozen.get("repro_cmd")
-        if mode in ("heal", "joint") and repro_cmd:
-            repro_eval = run_repro_series(worktree, str(repro_cmd), args.repro_runs)
+        if mode in ("heal", "joint", "harden") and repro_cmd:
+            repro_eval = run_repro_series(
+                worktree,
+                str(repro_cmd),
+                args.repro_runs,
+                timeout=args.timeout,
+                log_path=rounds_dir / f"{rprefix}-repro.log",
+            )
             base_repro = baseline.get("repro") if isinstance(baseline.get("repro"), dict) else {}
             base_fail_rate = float(base_repro.get("fail_rate", 1.0))
             cand_fail_rate = float(repro_eval["fail_rate"])
             heal_gain = max(0.0, base_fail_rate - cand_fail_rate)
             repro_fixed = cand_fail_rate == 0.0
             if not repro_fixed:
-                tier2_errors.append(
-                    f"repro_still_failing: {repro_eval['fails']}/{repro_eval['runs']} runs failed"
-                )
-            elif heal_gain <= 0.0:
+                tier2_errors.append(f"repro_still_failing: {repro_eval['fails']}/{repro_eval['runs']} runs failed")
+            elif heal_gain <= 0.0 and not pending_red_cuts:
                 tier2_errors.append("no_repro_improvement: baseline repro was not failing")
+            elif heal_gain <= 0.0 and pending_red_cuts:
+                heal_gain = 1.0
         elif mode == "heal":
-            # No separate repro_cmd: passing frozen test_cmd counts as full unit fix gain when diff is valid
-            heal_gain = 1.0
-            repro_fixed = True
+            if pending_red_cuts or bool(baseline.get("has_failing_signal")):
+                heal_gain = 1.0
+                repro_fixed = True
+            else:
+                tier2_errors.append(
+                    "no_failing_baseline: heal mode without --repro-cmd requires a failing baseline test_cmd/build_cmd "
+                    "or a promoted failing cut (--expect-fail); use --mode harden for green-baseline adversarial hardening"
+                )
+        elif mode == "harden":
+            if pending_red_cuts:
+                heal_gain = 1.0
+                repro_fixed = True
+            else:
+                tier2_errors.append(
+                    "no_active_red_cut: harden mode requires promoting a failing adversarial cut via "
+                    "'promote-cut --expect-fail' before verifying a fix"
+                )
 
         bench_cmd = frozen.get("bench_cmd")
         if mode in ("perf", "joint"):
@@ -765,6 +1126,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
                     runs=args.runs,
                     warmup=args.warmup,
                     metric_regex=frozen.get("metric_regex") if isinstance(frozen.get("metric_regex"), str) else None,
+                    timeout=args.timeout,
                 )
                 if b_err:
                     tier2_errors.append(f"benchmark_failed: {b_err}")
@@ -788,7 +1150,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
                             f"insufficient_ci_gain: 95% CI lower bound {boot['ci_low']:.4f} < min_ci_gain {args.min_ci_gain:.4f}"
                         )
 
-        if mode == "heal":
+        if mode in ("heal", "harden"):
             actual_gain = heal_gain or 0.0
         elif mode == "perf":
             actual_gain = perf_gain or 0.0
@@ -809,7 +1171,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
     if tier2_pass and (mode in ("perf", "joint") or move_type == "pivot"):
         if net_proximal_gain <= 0.0:
             tier3_errors.append(
-                f"proximal_barrier_failed: actual_gain={actual_gain:.4f} <= proximal_penalty={prox['penalty']:.4f} (move_type={move_type}, files={files_changed}, loc={loc_changed})"
+                f"proximal_barrier_failed: actual_gain={actual_gain:.4f} <= proximal_penalty={prox['penalty']:.4f} "
+                f"(move_type={move_type}, files={files_changed}, loc={loc_changed})"
             )
     tier3_pass = tier2_pass and not tier3_errors
 
@@ -834,7 +1197,9 @@ def cmd_verify(args: argparse.Namespace) -> None:
         "rho_t": round(rho_t, 6),
         "eta1": args.eta1,
         "repro_fixed": repro_fixed,
+        "resolved_red_cuts": pending_red_cuts if (decision == "accept" and pending_red_cuts) else [],
         "diff_stats": diff_stats,
+        "build_result": build_result,
         "test_result": test_result,
         "diff_result": diff_result,
         "cut_results": cut_results,
@@ -859,10 +1224,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
         "decision": decision,
     }
 
-    gate_path = run_dir / "rounds" / f"{args.round:02d}-gate.json"
+    gate_path = rounds_dir / f"{rprefix}-gate.json"
     gate_path.write_text(json.dumps(gate_report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    rounds = state.setdefault("rounds", {})
-    assert isinstance(rounds, dict)
     round_entry = rounds.setdefault(str(args.round), {})
     assert isinstance(round_entry, dict)
     round_entry["gate"] = str(gate_path)
@@ -891,6 +1254,12 @@ def cmd_verify(args: argparse.Namespace) -> None:
 def cmd_apply_decision(args: argparse.Namespace) -> None:
     run_dir = Path(args.run_dir).expanduser().resolve()
     state = load_state(run_dir)
+    rounds = state.setdefault("rounds", {})
+    assert isinstance(rounds, dict)
+    round_rec = rounds.get(str(args.round))
+    if isinstance(round_rec, dict) and round_rec.get("applied"):
+        raise SystemExit(f"ERROR: round {args.round} has already been applied")
+
     gate_path = run_dir / "rounds" / f"{args.round:02d}-gate.json"
     if not gate_path.exists():
         raise SystemExit(f"ERROR: missing gate report for round {args.round}; run 'verify' first")
@@ -906,13 +1275,18 @@ def cmd_apply_decision(args: argparse.Namespace) -> None:
     action_summary: dict[str, object] = {"round": args.round, "branch": branch, "decision": decision}
 
     if decision == "accept":
-        files_to_stage = [str(f) for f in gate.get("diff_stats", {}).get("files", []) if not _is_ignored_artifact_path(str(f))]
+        files_to_stage = [
+            str(f) for f in gate.get("diff_stats", {}).get("files", []) if not _is_ignored_artifact_path(str(f))
+        ]
         if files_to_stage:
             run_git(worktree, ["add", "--", *files_to_stage])
         else:
             run_git(worktree, ["add", "-u"])
-        msg = args.commit_msg or f"super-rsi(r{args.round:02d}/{branch}): accepted gain={gate['actual_gain']:.4f} rho_t={gate['rho_t']:.2f}"
-        run_git(worktree, ["commit", "-m", msg], env=_default_commit_env())
+        msg = (
+            args.commit_msg
+            or f"super-rsi(r{args.round:02d}/{branch}): accepted gain={gate['actual_gain']:.4f} rho_t={gate['rho_t']:.2f}"
+        )
+        run_git(worktree, ["commit", "-m", msg], env=_resolve_commit_env(worktree))
         new_sha = run_git(worktree, ["rev-parse", "HEAD"]).stdout.strip()
         b_info["head_sha"] = new_sha
         b_info["consecutive_null_steps"] = 0
@@ -920,7 +1294,17 @@ def cmd_apply_decision(args: argparse.Namespace) -> None:
         b_info["best_gain"] = max(float(b_info.get("best_gain", 0.0)), float(gate["actual_gain"]))
         if gate.get("repro_fixed"):
             b_info["repro_fixed"] = True
+        b_info["pending_red_cuts"] = []
         b_info["last_gate"] = decision
+        # Reset Tier 4 review whenever new code is committed so stale approval cannot leak
+        state["tier_4_review"] = {
+            "status": "pending",
+            "reviewer": None,
+            "notes": None,
+            "branch": branch,
+            "head_sha": new_sha,
+            "updated_at": utc_now(),
+        }
         action_summary["committed_sha"] = new_sha
     else:
         run_git(worktree, ["reset", "--hard", "HEAD"])
@@ -951,12 +1335,49 @@ def cmd_apply_decision(args: argparse.Namespace) -> None:
         action_summary["updated_trust_radius"] = new_radius
         action_summary["consecutive_null_steps"] = b_info["consecutive_null_steps"]
 
-    rounds = state.setdefault("rounds", {})
-    assert isinstance(rounds, dict)
-    if str(args.round) in rounds and isinstance(rounds[str(args.round)], dict):
-        rounds[str(args.round)]["applied"] = True
+    if isinstance(round_rec, dict):
+        round_rec["applied"] = True
     save_state(run_dir, state)
     print(json.dumps(action_summary, ensure_ascii=False, indent=2))
+
+
+def cmd_record_review(args: argparse.Namespace) -> None:
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    state = load_state(run_dir)
+    branch = args.branch
+    if not branch:
+        exit_info = compute_exit_recommendation(state)
+        branch = str(exit_info.get("winning_branch") or "main")
+    wt = branch_worktree_path(state, branch)
+    head_sha = run_git(wt, ["rev-parse", "HEAD"]).stdout.strip()
+
+    review_record = {
+        "status": args.status,
+        "reviewer": args.reviewer.strip(),
+        "notes": args.notes.strip(),
+        "branch": branch,
+        "head_sha": head_sha,
+        "updated_at": utc_now(),
+    }
+    state["tier_4_review"] = review_record
+
+    # Reflect Tier 4 review status into the most recent gate file for this branch
+    rounds = state.get("rounds", {})
+    if isinstance(rounds, dict):
+        for r_key in sorted(rounds.keys(), key=lambda x: int(x) if x.isdigit() else 0, reverse=True):
+            rec = rounds[r_key]
+            if isinstance(rec, dict) and rec.get("branch") == branch and rec.get("gate"):
+                g_path = Path(str(rec["gate"]))
+                if g_path.exists():
+                    g_data = json.loads(g_path.read_text(encoding="utf-8"))
+                    if isinstance(g_data, dict) and isinstance(g_data.get("lexicographic_gate"), dict):
+                        g_data["lexicographic_gate"]["tier_4_independent_review"] = args.status
+                        g_data["tier_4_review"] = review_record
+                        g_path.write_text(json.dumps(g_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                break
+
+    save_state(run_dir, state)
+    print(json.dumps(review_record, ensure_ascii=False, indent=2))
 
 
 def compute_exit_recommendation(state: dict[str, object]) -> dict[str, object]:
@@ -980,14 +1401,17 @@ def compute_exit_recommendation(state: dict[str, object]) -> dict[str, object]:
         gain = float(info.get("best_gain", 0.0))
         accepted = int(info.get("accepted_rounds", 0))
         repro_fixed = bool(info.get("repro_fixed", False))
+        pending_cuts = info.get("pending_red_cuts", [])
+        has_pending_cuts = isinstance(pending_cuts, list) and len(pending_cuts) > 0
+
         if accepted > 0 and gain > best_gain_overall:
             best_gain_overall = gain
             winning_branch = b_name
-        if mode == "heal" and repro_fixed and accepted > 0:
+        if mode in ("heal", "harden") and repro_fixed and accepted > 0 and not has_pending_cuts:
             any_converged = True
         elif mode == "perf" and target_gain is not None and gain >= float(target_gain):
             any_converged = True
-        elif mode == "joint" and repro_fixed and (target_gain is None or gain >= float(target_gain)):
+        elif mode == "joint" and repro_fixed and not has_pending_cuts and (target_gain is None or gain >= float(target_gain)):
             any_converged = True
 
     if any_converged:
@@ -1014,6 +1438,7 @@ def cmd_status(args: argparse.Namespace) -> None:
     exit_info = compute_exit_recommendation(state)
     frozen = state.get("frozen_eval", {})
     assert isinstance(frozen, dict)
+    tier4 = state.get("tier_4_review", {"status": "pending"})
     payload = {
         "run_id": state["run_id"],
         "mode": state["mode"],
@@ -1023,6 +1448,7 @@ def cmd_status(args: argparse.Namespace) -> None:
         "promoted_cuts_count": len(frozen.get("promoted_cuts", [])),
         "branches": state["branches"],
         "rejected_count": len(state.get("rejected_history", [])),
+        "tier_4_review": tier4,
         "three_exit": exit_info,
     }
     if args.json:
@@ -1030,12 +1456,180 @@ def cmd_status(args: argparse.Namespace) -> None:
     else:
         print(f"Super RSI status: {state['run_id']} ({state['mode']})")
         print(f"- Exit recommendation: {exit_info['exit']} ({exit_info['reason']})")
-        print(f"- Frozen files: {payload['frozen_file_count']}, Promoted cuts: {payload['promoted_cuts_count']}, Rejections: {payload['rejected_count']}")
+        print(
+            f"- Frozen files: {payload['frozen_file_count']}, Promoted cuts: {payload['promoted_cuts_count']}, "
+            f"Rejections: {payload['rejected_count']}, Tier4: {tier4.get('status', 'pending') if isinstance(tier4, dict) else 'pending'}"
+        )
         for b_name, info in state["branches"].items():  # type: ignore[union-attr]
+            pending_n = len(info.get("pending_red_cuts", [])) if isinstance(info.get("pending_red_cuts"), list) else 0
             print(
                 f"- Branch {b_name}: accepted={info['accepted_rounds']}, best_gain={info['best_gain']}, "
-                f"null_steps={info['consecutive_null_steps']}, trust_radius={info['trust_radius']}"
+                f"null_steps={info['consecutive_null_steps']}, trust_radius={info['trust_radius']}, pending_red_cuts={pending_n}"
             )
+
+
+def cmd_report(args: argparse.Namespace) -> None:
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    state = load_state(run_dir)
+    exit_info = compute_exit_recommendation(state)
+    branch = args.branch or str(exit_info.get("winning_branch") or "main")
+    branches = state["branches"]
+    assert isinstance(branches, dict)
+    b_info = branches[branch]
+    assert isinstance(b_info, dict)
+    repo_root = Path(str(state["repo_root"]))
+    base_sha = str(state["base_sha"])
+    head_sha = str(b_info["head_sha"])
+
+    # Primary repository drift detection
+    primary_head = run_git(repo_root, ["rev-parse", "HEAD"], check=False).stdout.strip()
+    primary_branch = run_git(repo_root, ["rev-parse", "--abbrev-ref", "HEAD"], check=False).stdout.strip()
+    drift_commits = 0
+    if primary_head and primary_head != base_sha:
+        cnt = run_git(repo_root, ["rev-list", "--count", f"{base_sha}..{primary_head}"], check=False).stdout.strip()
+        drift_commits = int(cnt) if cnt.isdigit() else 0
+    dirty_proc = run_git(repo_root, ["status", "--porcelain"], check=False)
+    dirty_count = len(
+        [ln for ln in dirty_proc.stdout.splitlines() if ln.strip() and not ln.strip().endswith(".super-rsi/") and not ln.strip().endswith(".super-rsi")]
+    )
+
+    wt = Path(str(b_info["worktree"]))
+    commits: list[str] = []
+    diffstat = ""
+    if wt.exists():
+        log_proc = run_git(wt, ["log", "--oneline", f"{base_sha}..{head_sha}"], check=False)
+        commits = [ln for ln in log_proc.stdout.splitlines() if ln.strip()]
+        diffstat = run_git(wt, ["diff", "--stat", f"{base_sha}..{head_sha}"], check=False).stdout.strip()
+
+    tier4 = state.get("tier_4_review", {"status": "pending"})
+    t4_status = str(tier4.get("status", "pending")) if isinstance(tier4, dict) else "pending"
+    t4_head_matches = isinstance(tier4, dict) and tier4.get("head_sha") == head_sha
+
+    merge_blockers: list[str] = []
+    if exit_info["exit"] != "final_ready":
+        merge_blockers.append(f"exit_not_final_ready: current exit={exit_info['exit']}")
+    if t4_status != "approved" or not t4_head_matches:
+        merge_blockers.append(
+            f"tier_4_review_incomplete: status={t4_status}, reviewed_head_matches={t4_head_matches}; "
+            f"run independent review (or obtain explicit human sign-off if degraded) before merging"
+        )
+    if drift_commits > 0:
+        merge_blockers.append(
+            f"primary_branch_drifted: {primary_branch} advanced {drift_commits} commit(s) past base_sha ({base_sha[:8]} -> {primary_head[:8]}); rebase and re-verify before merge"
+        )
+
+    frozen = state.get("frozen_eval", {})
+    assert isinstance(frozen, dict)
+    report_data = {
+        "run_id": state["run_id"],
+        "mode": state["mode"],
+        "target": state["target"],
+        "branch": branch,
+        "git_branch": b_info["git_branch"],
+        "base_sha": base_sha,
+        "head_sha": head_sha,
+        "commits": commits,
+        "diffstat": diffstat,
+        "three_exit": exit_info,
+        "baseline": state.get("baseline"),
+        "promoted_cuts": frozen.get("promoted_cuts", []),
+        "rejected_history": state.get("rejected_history", []),
+        "tier_4_review": tier4,
+        "primary_repo_status": {
+            "branch": primary_branch,
+            "head_sha": primary_head,
+            "drifted_from_base": primary_head != base_sha,
+            "commits_ahead_of_base": drift_commits,
+            "dirty_files_count": dirty_count,
+        },
+        "merge_blockers": merge_blockers,
+        "ready_for_human_merge_approval": not merge_blockers,
+    }
+
+    if args.json:
+        print(json.dumps(report_data, ensure_ascii=False, indent=2))
+        return
+
+    print(f"# Super RSI Evidence Packet: {state['run_id']} ({state['mode']})")
+    print(f"- Target: {state['target']}")
+    print(f"- Winning branch: `{b_info['git_branch']}` (`{base_sha[:8]}..{head_sha[:8]}`, {len(commits)} commit(s))")
+    print(f"- Exit state: `{exit_info['exit']}` (best_gain={exit_info['best_gain']})")
+    print(f"- Tier 4 review: `{t4_status}` (matches HEAD: {t4_head_matches})")
+    print(
+        f"- Primary repo `{primary_branch}`: `{primary_head[:8]}` "
+        f"(drifted={primary_head != base_sha}, ahead={drift_commits}, dirty_files={dirty_count})"
+    )
+    print(f"- Promoted cuts: {len(report_data['promoted_cuts'])}, Rollbacks: {len(report_data['rejected_history'])}")
+    if commits:
+        print("\n## Commits")
+        for line in commits:
+            print(f"- {line}")
+    if diffstat:
+        print(f"\n## Diffstat\n```\n{diffstat}\n```")
+    if merge_blockers:
+        print("\n## Merge Blockers / Warnings")
+        for b in merge_blockers:
+            print(f"- [!] {b}")
+    else:
+        print("\nReady for human merge confirmation.")
+
+
+def cmd_cleanup(args: argparse.Namespace) -> None:
+    run_dir = Path(args.run_dir).expanduser().resolve()
+    state = load_state(run_dir)
+    repo_root = Path(str(state["repo_root"]))
+    branches = state.get("branches", {})
+    assert isinstance(branches, dict)
+
+    removed_worktrees: list[str] = []
+    deleted_branches: list[str] = []
+    kept_branches: list[str] = []
+
+    for b_name, info in branches.items():
+        if not isinstance(info, dict):
+            continue
+        wt = Path(str(info["worktree"]))
+        git_branch = str(info["git_branch"])
+        if wt.exists():
+            run_git(repo_root, ["worktree", "remove", "--force", str(wt)], check=False)
+            if wt.exists():
+                shutil.rmtree(wt, ignore_errors=True)
+            removed_worktrees.append(str(wt))
+        if args.keep_branch and b_name == args.keep_branch:
+            kept_branches.append(git_branch)
+        else:
+            del_proc = run_git(repo_root, ["branch", "-D", git_branch], check=False)
+            if del_proc.returncode == 0:
+                deleted_branches.append(git_branch)
+
+    run_git(repo_root, ["worktree", "prune"], check=False)
+
+    if args.keep_logs:
+        wt_root = run_dir / "worktrees"
+        if wt_root.exists():
+            shutil.rmtree(wt_root, ignore_errors=True)
+    else:
+        shutil.rmtree(run_dir, ignore_errors=True)
+        parent = run_dir.parent
+        if parent.name == ".super-rsi" and parent.exists():
+            try:
+                parent.rmdir()
+            except OSError:
+                pass
+
+    print(
+        json.dumps(
+            {
+                "run_id": state["run_id"],
+                "removed_worktrees": removed_worktrees,
+                "deleted_branches": deleted_branches,
+                "kept_branches": kept_branches,
+                "logs_retained": bool(args.keep_logs),
+            },
+            ensure_ascii=False,
+            indent=2,
+        )
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1047,6 +1641,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--mode", choices=MODES, default="perf")
     p_init.add_argument("--target", required=True)
     p_init.add_argument("--run-id")
+    p_init.add_argument("--base-ref", default="HEAD", help="git commit/ref to branch isolated worktree from")
+    p_init.add_argument("--run-root", help="optional directory outside repo to store runs and worktrees")
+    p_init.add_argument("--setup-cmd", help="optional dependency/bootstrap command run in new worktrees")
+    p_init.add_argument("--timeout", type=int, default=300)
     p_init.add_argument("--direction", choices=DIRECTIONS, default="lower")
     p_init.add_argument("--metric-name", default="latency_ms")
     p_init.add_argument("--target-gain", type=float, default=None)
@@ -1058,7 +1656,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_freeze = sub.add_parser("freeze-eval", help="lock immutable evaluation files (SHA-256) and exogenous commands")
     p_freeze.add_argument("run_dir")
-    p_freeze.add_argument("--immutable", nargs="*", default=[])
+    p_freeze.add_argument("--immutable", nargs="*", default=None)
+    p_freeze.add_argument("--build-cmd")
     p_freeze.add_argument("--test-cmd")
     p_freeze.add_argument("--bench-cmd")
     p_freeze.add_argument("--diff-cmd")
@@ -1066,19 +1665,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_freeze.add_argument("--metric-regex")
     p_freeze.set_defaults(func=cmd_freeze_eval)
 
-    p_base = sub.add_parser("baseline", help="capture exogenous baseline reproduction and benchmark distribution")
+    p_base = sub.add_parser("baseline", help="capture exogenous baseline test, reproduction, and benchmark distribution")
     p_base.add_argument("run_dir")
     p_base.add_argument("--runs", type=int, default=7)
     p_base.add_argument("--warmup", type=int, default=2)
     p_base.add_argument("--max-cv", type=float, default=0.15)
     p_base.add_argument("--repro-cmd")
     p_base.add_argument("--repro-runs", type=int, default=3)
+    p_base.add_argument("--timeout", type=int, default=300)
     p_base.set_defaults(func=cmd_baseline)
 
     p_branch = sub.add_parser("branch", help="create an isolated Pareto archive branch worktree")
     p_branch.add_argument("run_dir")
     p_branch.add_argument("name")
     p_branch.add_argument("--from-branch", default="main")
+    p_branch.add_argument("--skip-setup", action="store_true")
+    p_branch.add_argument("--timeout", type=int, default=300)
     p_branch.set_defaults(func=cmd_branch)
 
     p_prop = sub.add_parser("propose", help="pre-register round hypothesis, expected gain, and change budget")
@@ -1098,6 +1700,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_cut.add_argument("--branch", default="main")
     p_cut.add_argument("--path", required=True)
     p_cut.add_argument("--cmd", required=True)
+    p_cut.add_argument("--expect-fail", action="store_true", help="verify the cut fails on current HEAD and queue it for fixing")
+    p_cut.add_argument("--timeout", type=int, default=300)
     p_cut.set_defaults(func=cmd_promote_cut)
 
     p_ver = sub.add_parser("verify", help="run exogenous four-tier lexicographic verification on the branch worktree")
@@ -1107,6 +1711,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ver.add_argument("--runs", type=int, default=7)
     p_ver.add_argument("--warmup", type=int, default=2)
     p_ver.add_argument("--repro-runs", type=int, default=3)
+    p_ver.add_argument("--timeout", type=int, default=300)
     p_ver.add_argument("--eta1", type=float, default=0.15)
     p_ver.add_argument("--min-ci-gain", type=float, default=0.03)
     p_ver.add_argument("--bootstrap", type=int, default=1000)
@@ -1121,10 +1726,30 @@ def build_parser() -> argparse.ArgumentParser:
     p_apply.add_argument("--commit-msg")
     p_apply.set_defaults(func=cmd_apply_decision)
 
+    p_rev = sub.add_parser("record-review", help="record Tier 4 independent review status (approved|rejected|degraded)")
+    p_rev.add_argument("run_dir")
+    p_rev.add_argument("--status", choices=REVIEW_STATUSES, required=True)
+    p_rev.add_argument("--reviewer", required=True)
+    p_rev.add_argument("--notes", default="")
+    p_rev.add_argument("--branch")
+    p_rev.set_defaults(func=cmd_record_review)
+
     p_status = sub.add_parser("status", help="report branch Pareto state and three-exit recommendation")
     p_status.add_argument("run_dir")
     p_status.add_argument("--json", action="store_true")
     p_status.set_defaults(func=cmd_status)
+
+    p_rep = sub.add_parser("report", help="generate merge-readiness evidence packet and primary-branch drift check")
+    p_rep.add_argument("run_dir")
+    p_rep.add_argument("--branch")
+    p_rep.add_argument("--json", action="store_true")
+    p_rep.set_defaults(func=cmd_report)
+
+    p_clean = sub.add_parser("cleanup", help="remove isolated worktrees, temporary RSI branches, and run artifacts")
+    p_clean.add_argument("run_dir")
+    p_clean.add_argument("--keep-branch", help="optional branch name (e.g. main) whose git branch should be kept")
+    p_clean.add_argument("--keep-logs", action="store_true", help="preserve state.json and rounds/ logs while removing worktrees")
+    p_clean.set_defaults(func=cmd_cleanup)
 
     return parser
 

@@ -51,3 +51,18 @@ Ten recurring ways self-improvement loops fake progress or degrade a codebase, a
 
 - **Symptom**: Agent keeps tweaking micro-details after hitting an external bottleneck (network RTT, DB lock, external library, missing index).
 - **Corrective Guard**: Enforce the `escalate` exit when `consecutive_null_steps >= max_null_steps` (default `3`), handing a conditional decision tree back to the human owner.
+
+## 11. Green-Baseline Heal Mirage
+
+- **Symptom**: Agent starts `--mode heal` with only a passing `--test-cmd` and no failing `--repro-cmd`, then lands a trivial edit and claims `actual_gain = 1.0`.
+- **Corrective Guard**: `baseline` always runs `test_cmd`/`build_cmd` and records `has_failing_signal`; `heal` rejects green baselines at Tier 2 (`no_failing_baseline`). Use `--mode harden` plus `promote-cut --expect-fail` when attacking an already-green codebase.
+
+## 12. Tier 4 Self-Review Degradation & Silent Auto-Merge
+
+- **Symptom**: Independent reviewer subagent hits turn limits or fails; the authoring agent falls back to self-review, marks Tier 4 "passed", and merges straight into `main`—letting subtle edge-case bugs slip through.
+- **Corrective Guard**: Record blocked/fallback reviews explicitly via `record-review --status degraded`. `report` treats `degraded` as a merge blocker and requires explicit human sign-off before merging.
+
+## 13. Overwriting Applied Audit Logs
+
+- **Symptom**: Agent re-runs `verify --round N` *after* `apply-decision --round N` committed the round; `git diff HEAD` is now empty, overwriting `0N-gate.json` with `empty_diff / null_step_rollback` and corrupting the evidence trail.
+- **Corrective Guard**: `propose`, `verify`, and `apply-decision` refuse to mutate any round whose `applied` flag is already `true`.

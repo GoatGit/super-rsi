@@ -192,15 +192,18 @@ python3 scripts/rsi_loop.py status /path/to/repo/.super-rsi/parser-p99 --json
 
 | 命令 | 职责 | 常用参数 |
 |---|---|---|
-| `init <repo>` | 初始化 `.super-rsi/<run-id>/` 与主隔离 worktree | `--mode heal\|perf\|joint`, `--target`, `--run-id`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
-| `freeze-eval <run-dir>` | 锁定不可变测试/基准文件的 SHA-256 与外生命令 | `--immutable <paths...>`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
-| `baseline <run-dir>` | 采集基线复现率与多轮基准统计分布 | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3) |
-| `branch <run-dir> <name>` | 从指定支线分叉出新的 Pareto 探索 worktree | `--from-branch main` |
+| `init <repo>` | 初始化 `.super-rsi/<run-id>/`（自动写入 `.git/info/exclude`）与隔离 worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
+| `freeze-eval <run-dir>` | 锁定不可变测试/基准文件的 SHA-256 与外生命令（重跑时不传 `--immutable` 会保留原哈希） | `--immutable <paths...>`, `--build-cmd`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
+| `baseline <run-dir>` | 运行基线构建/测试/复现并采集基准分布（完整日志写入 `rounds/00-baseline-*.log`） | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3), `--timeout` |
+| `branch <run-dir> <name>` | 从指定支线分叉出新的 Pareto 探索 worktree（自动复跑 `--setup-cmd`） | `--from-branch main`, `--skip-setup`, `--timeout` |
 | `propose <run-dir>` | 事前登记假设、`pred_gain`、改动类型与半径预算 | `--round`, `--branch`, `--hypothesis`, `--pred-gain`, `--move-type keep\|narrow\|pivot`, `--max-files`, `--max-loc`, `--alternatives` |
-| `promote-cut <run-dir>` | 将红队反例测试永久固化进 `F(C)` 并同步所有支线 | `--branch`, `--path`, `--cmd` |
-| `verify <run-dir>` | 运行外生 Tier 1–3 验证并生成 `rounds/NN-gate.json` | `--round`, `--branch`, `--runs`, `--warmup`, `--repro-runs`, `--eta1`, `--min-ci-gain`, `--bootstrap`, `--seed`, `--adversarial-cmd`, `--json` |
-| `apply-decision <run-dir>` | 通过则提交到支线，失败则 `git reset --hard` 并收缩半径 | `--round`, `--commit-msg` |
-| `status <run-dir>` | 输出所有支线前沿、反例数、拒绝数与三出口建议 | `--json` |
+| `promote-cut <run-dir>` | 将红队反例测试永久固化进 `F(C)` 并同步所有支线 | `--branch`, `--path`, `--cmd`, `--expect-fail`, `--timeout` |
+| `verify <run-dir>` | 运行外生 Tier 1–3 验证并生成 `rounds/NN-gate.json` 与完整日志 | `--round`, `--branch`, `--runs`, `--warmup`, `--repro-runs`, `--timeout`, `--eta1`, `--min-ci-gain`, `--bootstrap`, `--seed`, `--adversarial-cmd`, `--json` |
+| `apply-decision <run-dir>` | 通过则提交到支线（保留真实 Git 作者），失败则 `git reset --hard` 并收缩半径 | `--round`, `--commit-msg` |
+| `record-review <run-dir>` | 记录 Tier 4 独立审查结论（`approved\|rejected\|degraded`） | `--status`, `--reviewer`, `--notes`, `--branch` |
+| `status <run-dir>` | 输出所有支线前沿、反例数、拒绝数、Tier 4 状态与三出口建议 | `--json` |
+| `report <run-dir>` | 生成合并前证据包，自动检查主分支漂移、脏文件与合并阻断项 | `--branch`, `--json` |
+| `cleanup <run-dir>` | 一键清理隔离 worktree、临时 `rsi/*` 分支并 `git worktree prune` | `--keep-branch`, `--keep-logs` |
 
 ---
 
@@ -236,7 +239,7 @@ Super RSI 绝不直接改动你的主工作区，全部运行状态位于 `<repo
 - **[SKILL.md](SKILL.md)** — Agent 执行协议、双层边界与硬约束。
 - **[references/gate-model.md](references/gate-model.md)** — 四级门控、Bootstrap 显著性与近端势垒公式。
 - **[references/adversarial-probes.md](references/adversarial-probes.md)** — 列生成与对偶切平面反例库。
-- **[references/failure-modes.md](references/failure-modes.md)** — 10 种代码 RSI 奖励黑客与伪进化反模式。
+- **[references/failure-modes.md](references/failure-modes.md)** — 13 种代码 RSI 奖励黑客、审计覆写与伪进化反模式。
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — 开发与贡献指南。
 - **[SECURITY.md](SECURITY.md)** — 安全模型与信任边界。
 - **[CHANGELOG.md](CHANGELOG.md)** — 版本变更记录。

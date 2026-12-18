@@ -65,7 +65,10 @@ class SuperRsiSelfCutRegressionTest(unittest.TestCase):
 
         # Dirty src/ edit present during promote-cut must remain uncommitted
         (rwt / "src" / "m.py").write_text("X = 999\n", encoding="utf-8")
-        (rwt / "tests" / "test_cut.py").write_text("assert True\n", encoding="utf-8")
+        (rwt / "tests" / "test_cut.py").write_text(
+            "import sys; sys.path.insert(0, 'src'); import m; assert getattr(m, 'Y', None) == 2\n",
+            encoding="utf-8",
+        )
         promo = run_rsi(
             "promote-cut",
             str(rdir),
@@ -75,6 +78,7 @@ class SuperRsiSelfCutRegressionTest(unittest.TestCase):
             "tests/test_cut.py",
             "--cmd",
             f"{sys.executable} tests/test_cut.py",
+            "--expect-fail",
         )
         self.assertEqual(promo.returncode, 0, promo.stderr)
         st = subprocess.run(["git", "status", "--porcelain"], cwd=str(rwt), text=True, capture_output=True, check=True)

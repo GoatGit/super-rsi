@@ -4,6 +4,28 @@ All notable changes to Super RSI are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-18
+
+Production monorepo hardening release driven by real-world field usage in multi-package TypeScript/pnpm repositories.
+
+### Added
+
+- **`harden` mode & `promote-cut --expect-fail`**: first-class multi-round adversarial hardening workflow for already-green codebases—verifies each promoted cut actually fails on current `HEAD`, re-opens the branch (`continue`), and clears `pending_red_cuts` upon accepted fix.
+- **Monorepo isolation & bootstrap flags**: `init --run-root <dir>` (place heavy worktrees outside the repo tree), `init --base-ref <ref>`, `init --setup-cmd <cmd>` (replayed on `branch` unless `--skip-setup`), and automatic `.git/info/exclude` registration for `.super-rsi/` without modifying user `.gitignore`.
+- **Pre-test build gate & full log capture**: `freeze-eval --build-cmd`, configurable `--timeout` across `init`/`baseline`/`branch`/`promote-cut`/`verify`, full stdout/stderr log files under `rounds/<NN>-*.log`, and expanded `2000`-char error tails in `gate.json`.
+- **Lifecycle & audit governance commands**:
+  - `record-review` (`approved` / `rejected` / `degraded`) with automatic reset to `pending` whenever new code is committed.
+  - `report` generating a merge-readiness evidence packet with live primary-branch drift detection, dirty-tree check, and explicit `merge_blockers`.
+  - `cleanup` safely removing isolated worktrees, temporary `rsi/<run-id>/*` branches (with `--keep-branch` / `--keep-logs`), and running `git worktree prune`.
+- Regression test suite `tests/test_rsi_v2_features.py` covering every P0–P2 guard.
+
+### Fixed
+
+- **Green-baseline `heal` reward-hacking loophole**: `baseline` now executes `test_cmd`/`build_cmd` and records `has_failing_signal`; `verify` rejects `heal` runs with no failing baseline or promoted red cut (`no_failing_baseline`) instead of awarding `actual_gain = 1.0`.
+- **Applied-round audit corruption**: `propose`, `verify`, and `apply-decision` now refuse to overwrite rounds that have already been applied, preventing post-commit `verify` calls from clobbering accepted `gate.json` files with `empty_diff`.
+- **Git author identity preservation**: `_resolve_commit_env` now respects existing `git config user.name` / `user.email` instead of forcing `super-rsi <super-rsi@local>` on repositories that already have author identity configured.
+- **Monorepo hash & diff safety**: expanded `IGNORED_HASH_PARTS` (`node_modules`, `dist`, `build`, `out`, `target`, `.vite`, `.turbo`, `.next`, `.nuxt`, `.wrangler`, `.venv`, etc.), preserved existing `immutable_paths` when `freeze-eval` is re-run without `--immutable`, and guarded binary untracked files in `collect_worktree_diff_stats`.
+
 ## [0.1.1] - 2026-12-17
 
 Bootstrapped Super RSI self-optimization release (`self-opt-r1`).

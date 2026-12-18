@@ -192,15 +192,18 @@ Strength in a lower tier **never compensates** for failure in a higher tier (`Ti
 
 | Command | Purpose | Key Options |
 |---|---|---|
-| `init <repo>` | Create `.super-rsi/<run-id>/` and isolated `main` worktree | `--mode heal\|perf\|joint`, `--target`, `--run-id`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
-| `freeze-eval <run-dir>` | Lock SHA-256 hashes of immutable tests/benchmarks & commands | `--immutable <paths...>`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
-| `baseline <run-dir>` | Record baseline repro failure rate & multi-run benchmark stats | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3) |
-| `branch <run-dir> <name>` | Fork a bounded Pareto archive branch worktree | `--from-branch main` |
+| `init <repo>` | Create `.super-rsi/<run-id>/` (auto-excluded via `.git/info/exclude`) and isolated `main` worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
+| `freeze-eval <run-dir>` | Lock SHA-256 hashes of immutable tests/benchmarks & commands (preserves hashes if `--immutable` omitted) | `--immutable <paths...>`, `--build-cmd`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
+| `baseline <run-dir>` | Run baseline build/test/repro checks & multi-run benchmark stats (writes `rounds/00-baseline-*.log`) | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3), `--timeout` |
+| `branch <run-dir> <name>` | Fork a bounded Pareto archive branch worktree (replays `--setup-cmd`) | `--from-branch main`, `--skip-setup`, `--timeout` |
 | `propose <run-dir>` | Pre-register hypothesis, `pred_gain`, move type, & budget | `--round`, `--branch`, `--hypothesis`, `--pred-gain`, `--move-type keep\|narrow\|pivot`, `--max-files`, `--max-loc`, `--alternatives` |
-| `promote-cut <run-dir>` | Lock an adversarial counterexample into `F(C)` & sync across branches | `--branch`, `--path`, `--cmd` |
-| `verify <run-dir>` | Run exogenous Tier 1–3 verification & write `rounds/NN-gate.json` | `--round`, `--branch`, `--runs`, `--warmup`, `--repro-runs`, `--eta1`, `--min-ci-gain`, `--bootstrap`, `--seed`, `--adversarial-cmd`, `--json` |
-| `apply-decision <run-dir>` | Commit accepted diff OR execute `git reset --hard` + radius shrink | `--round`, `--commit-msg` |
-| `status <run-dir>` | Show branch Pareto frontier, cuts, rejections, & three-exit verdict | `--json` |
+| `promote-cut <run-dir>` | Lock an adversarial counterexample into `F(C)` & sync across branches | `--branch`, `--path`, `--cmd`, `--expect-fail`, `--timeout` |
+| `verify <run-dir>` | Run exogenous Tier 1–3 verification & write `rounds/NN-gate.json` + full logs | `--round`, `--branch`, `--runs`, `--warmup`, `--repro-runs`, `--timeout`, `--eta1`, `--min-ci-gain`, `--bootstrap`, `--seed`, `--adversarial-cmd`, `--json` |
+| `apply-decision <run-dir>` | Commit accepted diff (preserving real git author) OR execute `git reset --hard` + radius shrink | `--round`, `--commit-msg` |
+| `record-review <run-dir>` | Persist Tier 4 independent review status (`approved\|rejected\|degraded`) | `--status`, `--reviewer`, `--notes`, `--branch` |
+| `status <run-dir>` | Show branch Pareto frontier, cuts, rejections, Tier 4 state, & three-exit verdict | `--json` |
+| `report <run-dir>` | Generate merge-readiness evidence packet with live primary-branch drift & blockers | `--branch`, `--json` |
+| `cleanup <run-dir>` | Remove isolated worktrees, delete temporary `rsi/*` branches, & prune git metadata | `--keep-branch`, `--keep-logs` |
 
 ---
 
@@ -236,7 +239,7 @@ Super RSI never mutates your active checkout. All state lives under `<repo>/.sup
 - **[SKILL.md](SKILL.md)** — Agent execution protocol, bilevel boundary, and hard rules.
 - **[references/gate-model.md](references/gate-model.md)** — Mathematical specification of the four-tier gate and Bootstrap CI.
 - **[references/adversarial-probes.md](references/adversarial-probes.md)** — Column generation & cutting-plane counterexample library.
-- **[references/failure-modes.md](references/failure-modes.md)** — 10 reward-hacking and pseudo-evolution anti-patterns.
+- **[references/failure-modes.md](references/failure-modes.md)** — 13 reward-hacking, audit-corruption, and pseudo-evolution anti-patterns.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development workflow and PR checklist.
 - **[SECURITY.md](SECURITY.md)** — Trust boundaries and vulnerability reporting.
 - **[CHANGELOG.md](CHANGELOG.md)** — Release history.
