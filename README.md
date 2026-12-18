@@ -12,6 +12,8 @@ Language: English | [中文](README.zh-CN.md)
 
 ### Try the 10-Second Anti-Cheating Demo (Zero Dependencies)
 
+![Super RSI 4-Act Anti-Reward-Hacking Live Demo](assets/demo.gif)
+
 Watch Super RSI block a benchmark-tampering agent, reject a zero-gain refactor, catch a silent duplicate-key bug with an adversarial cut, and accept a verified **95%+ speedup** with a PR-ready evidence table—without touching your repo:
 
 ```bash
