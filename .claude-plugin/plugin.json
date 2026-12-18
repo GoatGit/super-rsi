@@ -1,6 +1,6 @@
 {
   "name": "super-rsi",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Bounded Recursive Self-Improvement (RSI) loop for coding agents with isolated git worktrees, SHA-256 frozen evaluation harnesses, Bootstrap 95% CI, adversarial cutting planes, and hard null-step rollback.",
   "author": {
     "name": "GoatGit",

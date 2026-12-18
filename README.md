@@ -238,7 +238,7 @@ Strength in a lower tier **never compensates** for failure in a higher tier (`Ti
 | Command | Purpose | Key Options |
 |---|---|---|
 | `doctor <repo>` | Check Git/Python readiness, detect stack/monorepo, & print tailored starter commands | `--json` |
-| `init <repo>` | Create `.super-rsi/<run-id>/` (auto-excluded via `.git/info/exclude`) and isolated `main` worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
+| `init <repo>` | Create `.super-rsi/<run-id>/` (auto-excluded via `.git/info/exclude`) and isolated `main` worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--min-rounds`, `--max-rounds`, `--until-saturated`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
 | `freeze-eval <run-dir>` | Lock SHA-256 hashes of immutable tests/benchmarks & commands (preserves hashes if `--immutable` omitted) | `--immutable <paths...>`, `--build-cmd`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
 | `baseline <run-dir>` | Run baseline build/test/repro checks & multi-run benchmark stats (writes `rounds/00-baseline-*.log`) | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3), `--timeout` |
 | `branch <run-dir> <name>` | Fork a bounded Pareto archive branch worktree (replays `--setup-cmd`) | `--from-branch main`, `--skip-setup`, `--timeout` |
@@ -287,7 +287,7 @@ Super RSI never mutates your active checkout. All state lives under `<repo>/.sup
 - **[SKILL.md](SKILL.md)** — Agent execution protocol, bilevel boundary, and hard rules.
 - **[references/gate-model.md](references/gate-model.md)** — Mathematical specification of the four-tier gate and Bootstrap CI.
 - **[references/adversarial-probes.md](references/adversarial-probes.md)** — Column generation & cutting-plane counterexample library.
-- **[references/failure-modes.md](references/failure-modes.md)** — 13 reward-hacking, audit-corruption, and pseudo-evolution anti-patterns.
+- **[references/failure-modes.md](references/failure-modes.md)** — 14 reward-hacking, audit-corruption, and pseudo-evolution anti-patterns.
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — Development workflow and PR checklist.
 - **[SECURITY.md](SECURITY.md)** — Trust boundaries and vulnerability reporting.
 - **[CHANGELOG.md](CHANGELOG.md)** — Release history.

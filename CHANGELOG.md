@@ -4,6 +4,17 @@ All notable changes to Super RSI are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-19
+
+True multi-round recursive improvement: rolling frontier gate & saturation stopping.
+
+### Added
+
+- **Rolling Frontier Gate (`step_gain` + `cumulative_gain`)**: each branch now tracks `frontier_bench_samples` (advanced automatically upon every accepted round). Tier 2 gates each new round against the branch's **current `HEAD` frontier** (`insufficient_step_ci_gain`) so Round 2+ cannot regress below Round 1 while still reporting cumulative Bootstrap 95% CI vs. Round 0 baseline.
+- **Multi-round convergence controls**: `init --min-rounds N`, `--max-rounds M`, and `--until-saturated`. In saturation mode (or `perf` without a fixed `--target-gain`), `status` stays `continue` across rounds so the agent re-profiles the new frontier layer by layer and exits cleanly with `final_ready` (`convergence_kind: "saturated"`) once marginal gains exhaust `max_null_steps`.
+- **Onion-peeling protocol in `SKILL.md` & `references/`**: forbids artificially low self-set `target_gain`, mandates re-profiling after every accepted round, and documents Failure Mode #14 (*One-Round Premature Stop & Frontier Regression*).
+- Regression tests in `tests/test_rsi_v4_multiround.py` covering Round 2 regression blocking, saturation convergence, `--min-rounds`, and `--max-rounds`.
+
 ## [0.3.0] - 2026-12-18
 
 Community adoption, instant demo, and multi-ecosystem packaging release.

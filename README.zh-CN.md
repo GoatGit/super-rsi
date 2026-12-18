@@ -238,7 +238,7 @@ python3 scripts/rsi_loop.py status /path/to/repo/.super-rsi/parser-p99 --json
 | 命令 | 职责 | 常用参数 |
 |---|---|---|
 | `doctor <repo>` | 体检仓库 Git/Python 环境、自动识别技术栈并生成推荐启动命令 | `--json` |
-| `init <repo>` | 初始化 `.super-rsi/<run-id>/`（自动写入 `.git/info/exclude`）与隔离 worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
+| `init <repo>` | 初始化 `.super-rsi/<run-id>/`（自动写入 `.git/info/exclude`）与隔离 worktree | `--mode heal\|perf\|joint\|harden`, `--target`, `--run-id`, `--base-ref`, `--run-root`, `--setup-cmd`, `--min-rounds`, `--max-rounds`, `--until-saturated`, `--timeout`, `--direction lower\|higher`, `--metric-name`, `--target-gain`, `--eta`, `--shrink-factor`, `--max-branches`, `--max-null-steps` |
 | `freeze-eval <run-dir>` | 锁定不可变测试/基准文件的 SHA-256 与外生命令（重跑时不传 `--immutable` 会保留原哈希） | `--immutable <paths...>`, `--build-cmd`, `--test-cmd`, `--bench-cmd`, `--diff-cmd`, `--repro-cmd`, `--metric-regex` |
 | `baseline <run-dir>` | 运行基线构建/测试/复现并采集基准分布（完整日志写入 `rounds/00-baseline-*.log`） | `--runs` (7), `--warmup` (2), `--max-cv` (0.15), `--repro-cmd`, `--repro-runs` (3), `--timeout` |
 | `branch <run-dir> <name>` | 从指定支线分叉出新的 Pareto 探索 worktree（自动复跑 `--setup-cmd`） | `--from-branch main`, `--skip-setup`, `--timeout` |
@@ -287,7 +287,7 @@ Super RSI 绝不直接改动你的主工作区，全部运行状态位于 `<repo
 - **[SKILL.md](SKILL.md)** — Agent 执行协议、双层边界与硬约束。
 - **[references/gate-model.md](references/gate-model.md)** — 四级门控、Bootstrap 显著性与近端势垒公式。
 - **[references/adversarial-probes.md](references/adversarial-probes.md)** — 列生成与对偶切平面反例库。
-- **[references/failure-modes.md](references/failure-modes.md)** — 13 种代码 RSI 奖励黑客、审计覆写与伪进化反模式。
+- **[references/failure-modes.md](references/failure-modes.md)** — 14 种代码 RSI 奖励黑客、审计覆写与伪进化反模式。
 - **[CONTRIBUTING.md](CONTRIBUTING.md)** — 开发与贡献指南。
 - **[SECURITY.md](SECURITY.md)** — 安全模型与信任边界。
 - **[CHANGELOG.md](CHANGELOG.md)** — 版本变更记录。

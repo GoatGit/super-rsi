@@ -66,3 +66,8 @@ Ten recurring ways self-improvement loops fake progress or degrade a codebase, a
 
 - **Symptom**: Agent re-runs `verify --round N` *after* `apply-decision --round N` committed the round; `git diff HEAD` is now empty, overwriting `0N-gate.json` with `empty_diff / null_step_rollback` and corrupting the evidence trail.
 - **Corrective Guard**: `propose`, `verify`, and `apply-decision` refuse to mutate any round whose `applied` flag is already `true`.
+
+## 14. One-Round Premature Stop & Frontier Regression
+
+- **Symptom**: Agent sets an artificially low `--target-gain`, packs one obvious fix into Round 1, declares `final_ready`, and never re-profiles the new bottleneck layer—or on Round 2 introduces a patch slower than Round 1 that still passes because it is compared only against Round 0.
+- **Corrective Guard**: Tier 2 enforces a **Rolling Frontier Gate** (`step_gain` vs. current `HEAD` frontier alongside `cumulative_gain` vs. Round 0), blocking regressions (`insufficient_step_ci_gain`). Use `--until-saturated` and `--min-rounds 2..3` to peel bottlenecks layer by layer until marginal gains genuinely saturate.

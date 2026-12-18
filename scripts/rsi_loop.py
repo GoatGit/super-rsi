@@ -554,8 +554,13 @@ def cmd_init(args: argparse.Namespace) -> None:
 
     setup_result = _run_setup_hook(main_wt, args.setup_cmd, timeout=args.timeout)
 
+    if args.min_rounds < 1:
+        raise SystemExit("ERROR: --min-rounds must be >= 1")
+    if args.max_rounds is not None and args.max_rounds < args.min_rounds:
+        raise SystemExit("ERROR: --max-rounds must be >= --min-rounds")
+
     state: dict[str, object] = {
-        "schema_version": 2,
+        "schema_version": 3,
         "run_id": run_id,
         "created_at": utc_now(),
         "repo_root": str(repo_root),
@@ -566,6 +571,9 @@ def cmd_init(args: argparse.Namespace) -> None:
         "direction": args.direction,
         "metric_name": args.metric_name,
         "target_gain": args.target_gain,
+        "min_rounds": args.min_rounds,
+        "max_rounds": args.max_rounds,
+        "until_saturated": bool(args.until_saturated),
         "eta": args.eta,
         "shrink_factor": args.shrink_factor,
         "max_branches": args.max_branches,
@@ -593,6 +601,10 @@ def cmd_init(args: argparse.Namespace) -> None:
                 "consecutive_null_steps": 0,
                 "accepted_rounds": 0,
                 "best_gain": 0.0,
+                "best_step_gain": 0.0,
+                "cumulative_gain": 0.0,
+                "frontier_bench_samples": None,
+                "frontier_bench_stats": None,
                 "repro_fixed": False,
                 "pending_red_cuts": [],
                 "last_gate": None,
@@ -762,6 +774,13 @@ def cmd_baseline(args: argparse.Namespace) -> None:
         stats = summarize_samples(samples)
         baseline_record["bench_samples"] = samples
         baseline_record["bench_stats"] = stats
+        # Seed initial rolling frontier on main (and any branch still at 0 accepted rounds)
+        branches = state.get("branches", {})
+        if isinstance(branches, dict):
+            for _b_name, _b_info in branches.items():
+                if isinstance(_b_info, dict) and int(_b_info.get("accepted_rounds", 0)) == 0:
+                    _b_info["frontier_bench_samples"] = list(samples)
+                    _b_info["frontier_bench_stats"] = dict(stats)
         if float(stats["cv"]) > args.max_cv:
             warnings.append(
                 f"noisy_baseline: benchmark CV={stats['cv']:.4f} exceeds max_cv={args.max_cv:.4f}; stabilize harness before trusting small gains"
@@ -813,6 +832,10 @@ def cmd_branch(args: argparse.Namespace) -> None:
         "consecutive_null_steps": 0,
         "accepted_rounds": int(source_info.get("accepted_rounds", 0)),
         "best_gain": float(source_info.get("best_gain", 0.0)),
+        "best_step_gain": float(source_info.get("best_step_gain", 0.0)),
+        "cumulative_gain": float(source_info.get("cumulative_gain", source_info.get("best_gain", 0.0))),
+        "frontier_bench_samples": list(source_info["frontier_bench_samples"]) if isinstance(source_info.get("frontier_bench_samples"), list) else None,
+        "frontier_bench_stats": dict(source_info["frontier_bench_stats"]) if isinstance(source_info.get("frontier_bench_stats"), dict) else None,
         "repro_fixed": bool(source_info.get("repro_fixed", False)),
         "pending_red_cuts": list(source_info.get("pending_red_cuts", [])),
         "last_gate": None,
@@ -1116,6 +1139,7 @@ def cmd_verify(args: argparse.Namespace) -> None:
                 )
 
         bench_cmd = frozen.get("bench_cmd")
+        perf_cum_gain: float | None = None
         if mode in ("perf", "joint"):
             if not bench_cmd or not isinstance(baseline.get("bench_samples"), list):
                 tier2_errors.append("missing_benchmark_baseline: run freeze-eval (--bench-cmd) and baseline first")
@@ -1132,36 +1156,67 @@ def cmd_verify(args: argparse.Namespace) -> None:
                     tier2_errors.append(f"benchmark_failed: {b_err}")
                 else:
                     base_samples = [float(x) for x in baseline["bench_samples"]]
-                    boot = bootstrap_relative_improvement(
-                        base_samples,
+                    raw_frontier = b_info.get("frontier_bench_samples")
+                    frontier_samples = (
+                        [float(x) for x in raw_frontier]
+                        if isinstance(raw_frontier, list) and raw_frontier
+                        else base_samples
+                    )
+                    # Rolling frontier gate: candidate must strictly beat CURRENT branch HEAD frontier
+                    step_boot = bootstrap_relative_improvement(
+                        frontier_samples,
                         cand_samples,
                         direction,
                         n_boot=args.bootstrap,
                         seed=args.seed,
                     )
+                    cum_boot = (
+                        step_boot
+                        if frontier_samples == base_samples
+                        else bootstrap_relative_improvement(
+                            base_samples,
+                            cand_samples,
+                            direction,
+                            n_boot=args.bootstrap,
+                            seed=args.seed,
+                        )
+                    )
                     bench_eval = {
                         "samples": cand_samples,
                         "stats": summarize_samples(cand_samples),
-                        "bootstrap": boot,
+                        "frontier_stats": summarize_samples(frontier_samples),
+                        "bootstrap": step_boot,
+                        "cumulative_bootstrap": cum_boot,
                     }
-                    perf_gain = max(0.0, float(boot["ci_low"]))
-                    if float(boot["ci_low"]) < args.min_ci_gain:
+                    perf_gain = max(0.0, float(step_boot["ci_low"]))
+                    perf_cum_gain = max(0.0, float(cum_boot["ci_low"]))
+                    if float(step_boot["ci_low"]) < args.min_ci_gain:
+                        err_code = (
+                            "insufficient_step_ci_gain"
+                            if int(b_info.get("accepted_rounds", 0)) > 0
+                            else "insufficient_ci_gain"
+                        )
                         tier2_errors.append(
-                            f"insufficient_ci_gain: 95% CI lower bound {boot['ci_low']:.4f} < min_ci_gain {args.min_ci_gain:.4f}"
+                            f"{err_code}: 95% CI lower bound {step_boot['ci_low']:.4f} < min_ci_gain {args.min_ci_gain:.4f}"
                         )
 
         if mode in ("heal", "harden"):
             actual_gain = heal_gain or 0.0
+            cumulative_gain = actual_gain
         elif mode == "perf":
             actual_gain = perf_gain or 0.0
+            cumulative_gain = perf_cum_gain if perf_cum_gain is not None else actual_gain
         else:
             actual_gain = perf_gain if perf_gain is not None else (heal_gain or 0.0)
+            cumulative_gain = perf_cum_gain if perf_cum_gain is not None else actual_gain
 
         rho_t = (actual_gain / pred_gain) if pred_gain > 0.0 else 0.0
         if rho_t < args.eta1:
             tier2_errors.append(
                 f"trust_region_rejected: rho_t={rho_t:.4f} < eta1={args.eta1:.4f} (actual_gain={actual_gain:.4f}, pred_gain={pred_gain:.4f})"
             )
+    else:
+        cumulative_gain = 0.0
 
     tier2_pass = tier1_pass and not tier2_errors
 
@@ -1194,6 +1249,8 @@ def cmd_verify(args: argparse.Namespace) -> None:
         "move_type": move_type,
         "pred_gain": pred_gain,
         "actual_gain": round(actual_gain, 6),
+        "step_gain": round(actual_gain, 6),
+        "cumulative_gain": round(cumulative_gain, 6),
         "rho_t": round(rho_t, 6),
         "eta1": args.eta1,
         "repro_fixed": repro_fixed,
@@ -1291,7 +1348,16 @@ def cmd_apply_decision(args: argparse.Namespace) -> None:
         b_info["head_sha"] = new_sha
         b_info["consecutive_null_steps"] = 0
         b_info["accepted_rounds"] = int(b_info.get("accepted_rounds", 0)) + 1
-        b_info["best_gain"] = max(float(b_info.get("best_gain", 0.0)), float(gate["actual_gain"]))
+        step_g = float(gate.get("step_gain", gate["actual_gain"]))
+        cum_g = float(gate.get("cumulative_gain", gate["actual_gain"]))
+        b_info["best_step_gain"] = max(float(b_info.get("best_step_gain", 0.0)), step_g)
+        b_info["cumulative_gain"] = max(float(b_info.get("cumulative_gain", 0.0)), cum_g)
+        b_info["best_gain"] = max(float(b_info.get("best_gain", 0.0)), cum_g)
+        bench_eval = gate.get("bench_eval")
+        if isinstance(bench_eval, dict) and isinstance(bench_eval.get("samples"), list):
+            b_info["frontier_bench_samples"] = list(bench_eval["samples"])
+            if isinstance(bench_eval.get("stats"), dict):
+                b_info["frontier_bench_stats"] = dict(bench_eval["stats"])
         if gate.get("repro_fixed"):
             b_info["repro_fixed"] = True
         b_info["pending_red_cuts"] = []
@@ -1386,11 +1452,17 @@ def compute_exit_recommendation(state: dict[str, object]) -> dict[str, object]:
     mode = str(state.get("mode", "perf"))
     max_null = int(state.get("max_null_steps", 3))
     target_gain = state.get("target_gain")
+    min_rounds = max(1, int(state.get("min_rounds", 1)))
+    raw_max_rounds = state.get("max_rounds")
+    max_rounds = int(raw_max_rounds) if raw_max_rounds is not None else None
+    until_saturated = bool(state.get("until_saturated", False))
 
     any_converged = False
+    convergence_kind: str | None = None
     winning_branch: str | None = None
     best_gain_overall = -1.0
     all_exhausted = bool(branches)
+    any_saturated_winner = False
 
     for b_name, info in branches.items():
         if not isinstance(info, dict):
@@ -1398,7 +1470,7 @@ def compute_exit_recommendation(state: dict[str, object]) -> dict[str, object]:
         nulls = int(info.get("consecutive_null_steps", 0))
         if nulls < max_null:
             all_exhausted = False
-        gain = float(info.get("best_gain", 0.0))
+        gain = float(info.get("cumulative_gain", info.get("best_gain", 0.0)))
         accepted = int(info.get("accepted_rounds", 0))
         repro_fixed = bool(info.get("repro_fixed", False))
         pending_cuts = info.get("pending_red_cuts", [])
@@ -1407,25 +1479,80 @@ def compute_exit_recommendation(state: dict[str, object]) -> dict[str, object]:
         if accepted > 0 and gain > best_gain_overall:
             best_gain_overall = gain
             winning_branch = b_name
-        if mode in ("heal", "harden") and repro_fixed and accepted > 0 and not has_pending_cuts:
+
+        meets_min_rounds = accepted >= min_rounds
+        is_saturated = nulls >= max_null
+        hit_max_rounds = max_rounds is not None and accepted >= max_rounds
+        target_ok = target_gain is None or gain >= float(target_gain)
+        correctness_ok = (not has_pending_cuts) and (repro_fixed if mode in ("heal", "harden", "joint") else True)
+
+        if accepted > 0 and correctness_ok and hit_max_rounds:
             any_converged = True
-        elif mode == "perf" and target_gain is not None and gain >= float(target_gain):
-            any_converged = True
-        elif mode == "joint" and repro_fixed and not has_pending_cuts and (target_gain is None or gain >= float(target_gain)):
-            any_converged = True
+            convergence_kind = convergence_kind or "max_rounds_reached"
+            continue
+
+        if until_saturated:
+            # Keep peeling layers on the rolling frontier until marginal gains saturate
+            if accepted > 0 and meets_min_rounds and correctness_ok and target_ok and is_saturated:
+                any_converged = True
+                convergence_kind = "saturated"
+            elif accepted > 0 and correctness_ok and target_ok and is_saturated:
+                any_saturated_winner = True
+        else:
+            if not meets_min_rounds or not correctness_ok:
+                continue
+            if mode in ("heal", "harden") and accepted > 0:
+                any_converged = True
+                convergence_kind = convergence_kind or "target_met"
+            elif mode == "perf":
+                if target_gain is not None and gain >= float(target_gain):
+                    any_converged = True
+                    convergence_kind = convergence_kind or "target_met"
+                elif target_gain is None and accepted > 0 and is_saturated:
+                    any_converged = True
+                    convergence_kind = "saturated"
+            elif mode == "joint" and accepted > 0 and target_ok:
+                any_converged = True
+                convergence_kind = convergence_kind or "target_met"
 
     if any_converged:
         exit_state = "final_ready"
-        reason = "target acceptance criteria met on verified branch; run Tier 4 independent review before merge"
+        if convergence_kind == "saturated":
+            reason = (
+                "rolling frontier saturated after verified accepted rounds (no further statistically significant gain); "
+                "run Tier 4 independent review before merge"
+            )
+        elif convergence_kind == "max_rounds_reached":
+            reason = (
+                f"reached max_rounds ({max_rounds}) on verified branch; run Tier 4 independent review before merge"
+            )
+        else:
+            reason = "target acceptance criteria met on verified branch; run Tier 4 independent review before merge"
+    elif all_exhausted and any_saturated_winner:
+        exit_state = "final_ready"
+        convergence_kind = "saturated"
+        reason = (
+            "all branches saturated with verified accepted gains; run Tier 4 independent review before merge"
+        )
     elif all_exhausted:
         exit_state = "escalate"
-        reason = f"all branches reached max_null_steps ({max_null}); hand conditional tradeoffs to human owner"
+        reason = f"all branches reached max_null_steps ({max_null}) without convergence; hand conditional tradeoffs to human owner"
     else:
         exit_state = "continue"
-        reason = "budget and trust-region capacity remain; pursue highest-value bottleneck or coupled joint block"
+        if until_saturated and winning_branch is not None:
+            reason = (
+                "until-saturated active: re-profile the new branch HEAD frontier and pursue the next highest-value bottleneck or adversarial cut"
+            )
+        elif min_rounds > 1 and winning_branch is not None:
+            reason = (
+                f"min_rounds ({min_rounds}) not yet met; re-profile or attack a new subsystem on the current frontier"
+            )
+        else:
+            reason = "budget and trust-region capacity remain; pursue highest-value bottleneck or coupled joint block"
 
     return {
         "exit": exit_state,
+        "convergence_kind": convergence_kind,
         "reason": reason,
         "winning_branch": winning_branch,
         "best_gain": round(max(0.0, best_gain_overall), 6),
@@ -1630,14 +1757,14 @@ def _render_pr_markdown(state: dict[str, object], report_data: dict[str, object]
         c_txt = f"{cand_repro.get('passes', 0)}/{cand_repro.get('runs', 0)} pass (`fail_rate={cand_repro.get('fail_rate', 0)}`)" if cand_repro else "—"
         lines.append(f"| **Repro Determinism** | {b_txt} | {c_txt} | {'PASS' if gate.get('repro_fixed') else 'CHECK'} |")
 
-    # Benchmark row if present
+    # Benchmark row if present (show cumulative 95% CI vs Round 0 baseline + latest step gain)
     base_bench = baseline.get("bench_stats") if isinstance(baseline.get("bench_stats"), dict) else None
     cand_bench = gate.get("bench_eval") if isinstance(gate.get("bench_eval"), dict) else None
     if base_bench and cand_bench:
         c_stats = cand_bench.get("stats", {}) if isinstance(cand_bench.get("stats"), dict) else {}
-        boot = cand_bench.get("bootstrap", {}) if isinstance(cand_bench.get("bootstrap"), dict) else {}
-        ci_lo = float(boot.get("ci_low", 0.0)) * 100.0
-        ci_hi = float(boot.get("ci_high", 0.0)) * 100.0
+        cum_boot = cand_bench.get("cumulative_bootstrap") if isinstance(cand_bench.get("cumulative_bootstrap"), dict) else cand_bench.get("bootstrap", {})
+        ci_lo = float(cum_boot.get("ci_low", 0.0)) * 100.0
+        ci_hi = float(cum_boot.get("ci_high", 0.0)) * 100.0
         lines.append(
             f"| **Benchmark (`{metric_name}`)** | median `{base_bench.get('median')}` (CV `{float(base_bench.get('cv', 0.0))*100:.2f}%`) | "
             f"median `{c_stats.get('median')}` (CV `{float(c_stats.get('cv', 0.0))*100:.2f}%`) | "
@@ -1647,17 +1774,22 @@ def _render_pr_markdown(state: dict[str, object], report_data: dict[str, object]
     # Trust-region & proximal row
     if gate:
         prox = gate.get("proximal", {}) if isinstance(gate.get("proximal"), dict) else {}
+        step_g = gate.get("step_gain", gate.get("actual_gain"))
+        cum_g = gate.get("cumulative_gain", gate.get("actual_gain"))
         lines.append(
             f"| **Tier 2–3 — Trust-Region & Proximal** | `pred_gain={gate.get('pred_gain')}` | "
-            f"`actual_gain={gate.get('actual_gain')}`, `rho_t={gate.get('rho_t')}`, `net_gain={prox.get('net_proximal_gain')}` | "
+            f"`step_gain={step_g}`, `cum_gain={cum_g}`, `rho_t={gate.get('rho_t')}`, `net_gain={prox.get('net_proximal_gain')}` | "
             f"{'PASS' if gate.get('decision') == 'accept' else 'REJECT'} |"
         )
 
     lines.append(
         f"| **Tier 4 — Independent Review** | — | reviewer: `{t4_reviewer}` | `{t4_status}` |"
     )
+    conv_tag = f" ({exit_info['convergence_kind']})" if exit_info.get("convergence_kind") else ""
+    branch_info = state.get("branches", {}).get(str(report_data["branch"]), {}) if isinstance(state.get("branches"), dict) else {}
+    accepted_n = int(branch_info.get("accepted_rounds", 0)) if isinstance(branch_info, dict) else 0
     lines.append(
-        f"| **Null-Step Rollbacks / Exit** | — | `{len(rejected)}` rollback(s) | `{exit_info['exit']}` |"
+        f"| **Accepted Rounds / Rollbacks / Exit** | — | `{accepted_n}` accepted, `{len(rejected)}` rollback(s) | `{exit_info['exit']}`{conv_tag} |"
     )
 
     if cuts:
@@ -1885,6 +2017,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_init.add_argument("--direction", choices=DIRECTIONS, default="lower")
     p_init.add_argument("--metric-name", default="latency_ms")
     p_init.add_argument("--target-gain", type=float, default=None)
+    p_init.add_argument("--min-rounds", type=int, default=1, help="minimum accepted rounds before final_ready")
+    p_init.add_argument("--max-rounds", type=int, default=None, help="optional cap on accepted rounds")
+    p_init.add_argument(
+        "--until-saturated",
+        action="store_true",
+        help="keep peeling bottlenecks on the rolling frontier until marginal gains saturate (max_null_steps)",
+    )
     p_init.add_argument("--eta", type=float, default=0.5)
     p_init.add_argument("--shrink-factor", type=float, default=0.6)
     p_init.add_argument("--max-branches", type=int, default=3)

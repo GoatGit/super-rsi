@@ -23,7 +23,7 @@ Execute each iteration strictly in this non-commutative order. Writing a patch b
 4. **Edit Inside Isolated Worktree** — Implement the proposed change only inside the active branch worktree. Never touch frozen `immutable_paths`.
 5. **Dual Cutting-Plane Separation (`A`)** — After baseline tests pass, attack your own patch. Construct concrete adversarial probes (boundary inputs, fuzz/property tests, concurrency/retry/partial failure, worst-case load distributions, or differential equivalence checks) using `references/adversarial-probes.md`. Any reproducible failure is an **active separating cut**: promote it into the frozen harness via `rsi_loop.py promote-cut` so every future round must pass it.
 6. **Exogenous Verify & Trust-Region Gate (`S`)** — Run `rsi_loop.py verify` and `rsi_loop.py apply-decision`. The verifier checks SHA-256 integrity of frozen paths and evaluates the four-tier lexicographic gate (`references/gate-model.md`). If rejected, `apply-decision` executes a **null-step rollback** (`git reset --hard`), shrinks the trust-region radius, and logs the failure signature.
-7. **Evolution & Three-Exit Stop (`V`)** — Check `rsi_loop.py status`. Maintain up to 2–3 Pareto branch worktrees (`rsi_loop.py branch`) when exploring competing architectures, then stop at one of three exits.
+7. **Evolution, Onion-Peeling & Three-Exit Stop (`V`)** — Check `rsi_loop.py status`. After every accepted round, **re-profile the new branch `HEAD` frontier** (or target a new subsystem in `harden` mode) instead of stopping after the first low-hanging win. Use `--until-saturated` and/or `--min-rounds 2..3` when the user asks to broadly optimize or harden a repository without a fixed single-round stop criterion. Maintain up to 2–3 Pareto branch worktrees (`rsi_loop.py branch`) when exploring competing architectures, then stop at one of three exits.
 
 ## Exogenous Bilevel Boundary (Anti-Reward-Hacking)
 
@@ -42,13 +42,13 @@ Lower tiers never compensate for higher-tier failures. Full formulas are in `ref
 2. **Tier 2 — Trust-Region Gain & Statistical Significance**:
    - `heal`: `repro_cmd` passes `k/k` runs (`fail_rate` drops to `0`) with `rho_t >= eta1`. If no `repro_cmd` is set, baseline `test_cmd`/`build_cmd` must have actually failed (or a failing cut must be promoted with `--expect-fail`); already-green baselines are rejected.
    - `harden`: for green-baseline repos—requires promoting at least one failing adversarial cut via `promote-cut --expect-fail`, then fixing all cuts + frozen tests to green (`rho_t >= eta1`). Promoting a new `--expect-fail` cut re-opens the loop for multi-round hardening.
-   - `perf` / `joint`: multi-run Bootstrap 95% CI lower bound of relative improvement meets `min_ci_gain` and `rho_t >= eta1`.
+   - `perf` / `joint`: multi-run **Rolling Frontier Bootstrap 95% CI** — each candidate is compared against the branch's **current `HEAD` frontier** (`step_gain`, blocking regressions vs. earlier accepted rounds) while also tracking `cumulative_gain` against Round 0 baseline. Require `step_ci_low >= min_ci_gain` and `rho_t = step_gain / pred_gain >= eta1`.
 3. **Tier 3 — Proximal Anti-Chattering & Net Value**: measured gain must exceed the proximal complexity penalty `penalty(files, loc, move_type)`. Large refactors (`pivot`) face a stricter barrier than surgical fixes (`keep`/`narrow`).
 4. **Tier 4 — Independent Adversarial Review**: before merging the winning worktree back to the user's branch, run an independent review (prefer `super-code-review` if available) on `git diff <base_sha>..HEAD` and record the verdict with `rsi_loop.py record-review`. If the reviewer subagent fails or hits a turn limit, record `--status degraded` and **stop for human review**—never downgrade Tier 4 to self-review and auto-merge.
 
 ## Three-Exit Stopping Partition
 
-1. **Standard Convergence (`final_ready`)**: all hard constraints pass, bug is fixed `k/k` and/or target SLA is achieved, and remaining desk-optimizable bottlenecks have non-positive net value. Deliver the winning branch diff, baseline-vs-final metrics, promoted regression tests, and rollback log.
+1. **Standard Convergence (`final_ready`)**: all hard constraints pass, `accepted_rounds >= min_rounds`, and either the target SLA is met (`target_met`), the rolling frontier saturates with verified accepted gains (`--until-saturated` -> `saturated`), or `--max-rounds` is reached (`max_rounds_reached`). Deliver the winning branch diff, baseline-vs-final metrics, promoted regression tests, and rollback log.
 2. **Bounded Escalation (`escalate`)**: consecutive null-step rollbacks reach the limit (`max_null_steps`, default 3) or profiling proves remaining gaps require external changes (API/schema/hardware/product tradeoffs). Stop editing and present a conditional decision tree with concrete tradeoffs for human approval.
 3. **Continue (`continue`)**: positive net-value bottleneck or root cause remains within budget. Start the next round targeting the highest-value unresolved block—or bundle coupled changes (e.g., data structure + batch size) when single-dimension tweaks deadlock.
 
@@ -58,7 +58,7 @@ Resolve `<skill-dir>` to the directory containing this `SKILL.md`:
 
 ```bash
 python3 <skill-dir>/scripts/rsi_loop.py doctor <repo>
-python3 <skill-dir>/scripts/rsi_loop.py init <repo> --mode perf --target "Cut parser P99 by 30%" [--run-root ~/.cache/super-rsi/repo] [--setup-cmd "pnpm install --frozen-lockfile --prefer-offline"]
+python3 <skill-dir>/scripts/rsi_loop.py init <repo> --mode perf --target "Cut parser P99" --until-saturated --min-rounds 2 [--max-rounds 5] [--run-root ~/.cache/super-rsi/repo] [--setup-cmd "pnpm install --frozen-lockfile --prefer-offline"]
 python3 <skill-dir>/scripts/rsi_loop.py freeze-eval <run-dir> --immutable tests/ bench/ --build-cmd "pnpm build" --test-cmd "pytest" --bench-cmd "python3 bench/run.py"
 python3 <skill-dir>/scripts/rsi_loop.py baseline <run-dir> --runs 7 --warmup 2 --timeout 300
 python3 <skill-dir>/scripts/rsi_loop.py propose <run-dir> --round 1 --branch main --hypothesis "Replace O(n^2) scan with dict index" --pred-gain 0.25 --max-files 2 --max-loc 80 --move-type narrow --alternatives "Keep scan with memoization; Rewrite parser in C"
@@ -73,6 +73,7 @@ python3 <skill-dir>/scripts/rsi_loop.py cleanup <run-dir> [--keep-branch main] [
 
 ## Hard Rules
 
+- Never game `--target-gain` artificially low just to finish in 1 round; when asked to optimize or harden a codebase broadly, default to `--until-saturated` (or `--min-rounds 2`), isolate one clear hypothesis per round, and re-profile the new frontier after every accepted round.
 - Never merge a worktree into the user's primary branch without explicit user confirmation; run `rsi_loop.py report <run-dir>` and present the verified diff, drift check, and evidence packet first.
 - Never downgrade a blocked or timed-out Tier 4 independent reviewer into self-review and auto-merge; record `record-review --status degraded` and hand off to the user.
 - Never re-run `verify` on an already-applied round; start `round + 1` so audit logs remain immutable.

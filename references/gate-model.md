@@ -40,17 +40,18 @@ Let `pred_gain > 0` be the pre-registered expected improvement from `propose`.
 - Each round starts by writing an adversarial counterexample and locking it with `promote-cut --expect-fail`, which verifies the cut fails on current `HEAD` and re-opens the branch (`repro_fixed = False`, `status = continue`).
 - Fixing the defect so Tier 1 passes (`build_cmd`, `test_cmd`, and all promoted cuts) yields `actual_gain = 1.0` and clears `pending_red_cuts` upon `apply-decision`. Promoting another `--expect-fail` cut starts the next hardening cycle.
 
-### `perf` And `joint` Modes
+### `perf` And `joint` Modes (Rolling Frontier Gate)
 
-- Discard `warmup` runs, then collect `runs` scalar measurements `cand_samples` (compared against `base_samples` from `baseline`).
+- Discard `warmup` runs, then collect `runs` scalar measurements `cand_samples`.
+- Compare `cand_samples` against **two** references via deterministic nonparametric Bootstrap (`B = 1000` median resamples):
+  1. **Current branch frontier (`frontier_bench_samples`)** -> `step_gain = max(0.0, step_ci_low)`. On Round 1 the frontier equals Round 0 baseline; after every accepted round, `apply-decision` advances the branch frontier to that round's `cand_samples`. This guarantees strict monotonic progress and blocks Round 2+ regressions that are still faster than Round 0 (`insufficient_step_ci_gain`).
+  2. **Round 0 baseline (`baseline.bench_samples`)** -> `cumulative_gain = max(0.0, cum_ci_low)`, tracked for total speedup reporting and `--target-gain` convergence.
 - Direction is `lower` (latency, memory, allocations) or `higher` (throughput, QPS, score):
   - `lower`: relative improvement `g(b, c) = (b - c) / abs(b)`
   - `higher`: relative improvement `g(b, c) = (c - b) / abs(b)`
-- Run a deterministic-seed nonparametric **Bootstrap** (`B = 1000` resamples of medians from `base_samples` and `cand_samples`) to obtain `[ci_low, ci_high]` for the 95% confidence interval of relative improvement.
-- Set conservative realized gain `actual_gain = max(0.0, ci_low)`.
-- Compute trust-region gain ratio `rho_t = actual_gain / pred_gain`.
-- Require `ci_low >= min_ci_gain` (default `0.03`, i.e., >= 3% conservative improvement) and `rho_t >= eta1` (default `0.15`).
-- In `joint` mode, both the `heal` check (when `repro_cmd` is set) and the `perf` Bootstrap check must pass.
+- Compute trust-region gain ratio `rho_t = step_gain / pred_gain`.
+- Require `step_ci_low >= min_ci_gain` (default `0.03`, i.e., >= 3% conservative improvement over current `HEAD`) and `rho_t >= eta1` (default `0.15`).
+- In `joint` mode, both the `heal` check (when `repro_cmd` is set) and the `perf` Rolling Frontier Bootstrap check must pass.
 
 ### Null-Step Rollback & Radius Contraction
 
@@ -84,6 +85,9 @@ Once a branch reaches `final_ready`, run an independent adversarial review (such
 
 ## Three-Exit Stopping Rules
 
-1. **`final_ready`**: Latest accepted round meets the target goal (`heal`: `repro` 100% green + all tests/cuts pass; `perf`: target gain met or remaining profiled hotspots have `NV <= 0`).
-2. **`escalate`**: `consecutive_null_steps >= max_null_steps` (default `3`), or baseline variance cannot be controlled, or the bottleneck lies outside code scope (schema, protocol, external service, hardware). Emit a conditional decision tree with options and costs for the human owner.
-3. **`continue`**: Budget remains, `consecutive_null_steps < max_null_steps`, and a concrete higher-value block (or coupled joint block) exists.
+1. **`final_ready`**: Requires `accepted_rounds >= min_rounds` (default `1`) and converges via one of three verified kinds (`convergence_kind`):
+   - `target_met`: target criteria achieved on a verified branch (`heal`/`harden`: `repro_fixed` + no pending cuts; `perf`: `cumulative_gain >= target_gain`).
+   - `saturated`: when `--until-saturated` is enabled (or `perf` has no `target_gain`), the branch has verified accepted gains (`accepted_rounds > 0`) and exhausts `max_null_steps` trying to beat its own rolling frontier.
+   - `max_rounds_reached`: verified branch reaches `--max-rounds`.
+2. **`escalate`**: `consecutive_null_steps >= max_null_steps` (default `3`) across all branches *without* reaching valid convergence (e.g., `accepted_rounds == 0`, target unmet, or unresolved repro/cuts). Emit a conditional decision tree with options and costs for the human owner.
+3. **`continue`**: Budget remains (`accepted_rounds < min_rounds`, or `--until-saturated` is active before saturation) and a concrete next-layer bottleneck or adversarial cut should be pursued after re-profiling the new `HEAD`.
