@@ -249,6 +249,8 @@ python3 scripts/rsi_loop.py status /path/to/repo/.super-rsi/parser-p99 --json
 | `record-review <run-dir>` | 记录 Tier 4 独立审查结论（`approved\|rejected\|degraded`） | `--status`, `--reviewer`, `--notes`, `--branch` |
 | `status <run-dir>` | 输出所有支线前沿、反例数、拒绝数、Tier 4 状态与三出口建议 | `--json` |
 | `report <run-dir>` | 生成合并前证据包、检测主分支漂移，或导出 GitHub PR 验证表 | `--branch`, `--json`, `--pr-markdown` |
+| `preflight <repo>` | 用 `git archive` 导出干净提交快照执行构建/测试/发版资源预检（拦截脏工作区漏提交） | `--ref HEAD`, `--setup-cmd`, `--cmd <...>`, `--require-path <...>`, `--timeout`, `--fail-on-dirty`, `--json` |
+| `finding <add\|update\|list\|render>` | 管理跨轮轻量问题账本（`.super-rsi/findings.json` 与 `.md`，支持 `open/fixed/deferred/wontfix`） | `--severity P0\|P1\|P2`, `--subsystem`, `--summary`, `--status`, `--evidence`, `--rationale`, `--id`, `--json` |
 | `cleanup <run-dir>` | 一键清理隔离 worktree、临时 `rsi/*` 分支并 `git worktree prune` | `--keep-branch`, `--keep-logs` |
 
 ---

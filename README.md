@@ -249,6 +249,8 @@ Strength in a lower tier **never compensates** for failure in a higher tier (`Ti
 | `record-review <run-dir>` | Persist Tier 4 independent review status (`approved\|rejected\|degraded`) | `--status`, `--reviewer`, `--notes`, `--branch` |
 | `status <run-dir>` | Show branch Pareto frontier, cuts, rejections, Tier 4 state, & three-exit verdict | `--json` |
 | `report <run-dir>` | Generate merge-readiness evidence packet, drift check, or GitHub PR verification table | `--branch`, `--json`, `--pr-markdown` |
+| `preflight <repo>` | Export a clean `git archive` snapshot and run build/test/asset release checks (catches dirty-tree omissions) | `--ref HEAD`, `--setup-cmd`, `--cmd <...>`, `--require-path <...>`, `--timeout`, `--fail-on-dirty`, `--json` |
+| `finding <add\|update\|list\|render>` | Manage lightweight cross-round findings ledger (`.super-rsi/findings.json` & `.md` with `open/fixed/deferred/wontfix`) | `--severity P0\|P1\|P2`, `--subsystem`, `--summary`, `--status`, `--evidence`, `--rationale`, `--id`, `--json` |
 | `cleanup <run-dir>` | Remove isolated worktrees, delete temporary `rsi/*` branches, & prune git metadata | `--keep-branch`, `--keep-logs` |
 
 ---

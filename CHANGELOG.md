@@ -4,6 +4,18 @@ All notable changes to Super RSI are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-12-21
+
+Two-track execution (`audit-fix` Quick Track), clean-tree `preflight`, cross-round `finding` ledger, and platform red-line probes driven by production Rust/Vite/macOS desktop feedback.
+
+### Added
+
+- **`preflight <repo>` clean-tree release gate**: exports `git archive <ref>` into an isolated temporary directory (zero local dirty/untracked leakage), verifies `--require-path` release assets, runs optional `--setup-cmd` and repeatable `--cmd` build/test checks, and supports `--fail-on-dirty`.
+- **`finding <add|update|list|render>` lightweight cross-round ledger**: persists `P0`/`P1`/`P2` issues and `open`/`fixed`/`deferred`/`wontfix` product decisions (with rationale) in `.super-rsi/findings.json` (auto-excluded via `.git/info/exclude`) and auto-renders `.super-rsi/findings.md` so multi-round runs stop repeating old P2s or settled product changes.
+- **Two-Track Execution (`audit-fix` Quick Track) in `SKILL.md`**: pairs the Full Verified Track (`heal`/`perf`/`joint`/`harden`) with a lightweight `audit-fix` track for routine module polishing while keeping 5 non-negotiable guardrails (ledger + dual-track read-only review, persisted findings, regression tests per P0/P1, honest boundary disclosure, clean-tree `preflight`).
+- **Platform, Async & Runtime Red-Line Probes in `references/adversarial-probes.md`**: macOS AppKit main-thread & Mach-O `--timestamp --options runtime` codesign probes, Rust `tokio::select!` cancel-safety / duplicate-ID / UI unmount writeback probes, empty-DB/empty-gateway cold-start & protocol-drift probes, and LAN/CGNAT/IPv6 host validation probes.
+- Regression tests in `tests/test_rsi_v5_preflight_findings.py`.
+
 ## [0.4.0] - 2026-12-19
 
 True multi-round recursive improvement: rolling frontier gate & saturation stopping.

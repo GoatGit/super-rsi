@@ -10,6 +10,7 @@ In Super RSI, every round pairs two opposing roles:
 - Primal Column Generation Patterns
 - Dual Cutting Planes For Self-Healing (`heal`)
 - Dual Cutting Planes For Performance (`perf`)
+- Platform, Async & Runtime Red-Line Probes
 - Coupled Joint-Block Moves
 - Promoting Active Cuts
 
@@ -41,6 +42,25 @@ A patch that speeds up the happy-path microbenchmark often fails under realistic
 2. **Cold Start & Cache Thrash**: first-call latency, cache eviction under high cardinality (unbounded cache memory leak!), cache stampede.
 3. **End-to-End Parity**: differential test verifying byte-for-byte (or within explicit `eps`) equivalence between baseline and optimized outputs across randomized inputs.
 4. **Memory & Resource Envelope**: peak RSS, allocation count, file descriptor leaks, GC pause spikes under sustained load.
+
+## Platform, Async & Runtime Red-Line Probes
+
+Unit tests rarely catch platform, lifecycle, or packaging failures until production or Release CI. Always run the matching probe checklist during `audit-fix` dual-track review or Full Track Stage `A`:
+
+1. **macOS & Desktop Packaging**:
+   - **Main-thread UI/AppKit assertions**: verify `NSOpenPanel`, `NSWindow`, menu/tray APIs, and Electron/Tauri UI dialogs are strictly dispatched on the main thread—never from background worker/async threads.
+   - **Mach-O Signing & Notarization**: verify every bundled native binary/addon (`.node`, `.dylib`, `.so`, sidecar executables) inside release artifacts is signed with `--timestamp --options runtime` and matches target architectures.
+   - **Filesystem & Sandbox**: check case-sensitive vs. case-insensitive paths, spaces/CJK characters, and symlink/containment escapes.
+2. **Async, Streams & UI Lifecycle**:
+   - **Cancel-safety in `select!` / multiplexers**: inspect Rust `tokio::select!` (and equivalent Go/Node async races) for non-cancel-safe reads/writes (e.g., framed/PTY reads where cancellation drops a half-frame and desynchronizes the stream).
+   - **ID & Re-entry Races**: check whether run/task/session IDs (`TaskSpecRun.id`, idempotency keys) can diverge between producer and consumer or collide under rapid double-triggers.
+   - **Component Unmount / Stale Closures**: check React/Vue/Svelte async handlers that write state after unmount or after switching active workspace/session without generation/abort guards.
+3. **Cold Start, Empty State & Protocol Drift**:
+   - **Empty Config / Empty DB / Empty Gateway**: test first-launch with zero rows, empty route tables (e.g., `is_model_routable` must return `false`, never `true`, when zero gateways are configured), and missing optional env vars.
+   - **Offline Remote & Cross-Version Peers**: verify graceful degradation when a remote host/sidecar is unreachable or runs an older/newer protocol version.
+4. **Network, Host Validation & Clean-Tree Packaging**:
+   - **Host/IP Allowlists & SSRF Guards**: test loopback (`127.0.0.1`, `::1`), valid LAN IPs (`192.168.x.x`, `10.x.x.x`—guard against false positives like `isValidClientHost` rejecting valid local devices), CGNAT (`100.64.0.0/10`), and IPv6-mapped IPv4 (`::ffff:127.0.0.1`).
+   - **Clean-Tree CI Parity**: run `rsi_loop.py preflight` on `git archive HEAD` to catch uncommitted dependencies, missing lockfiles, forgotten icons/modules, or missing release notes (`whats-new/*.json`) that pass locally only because the working tree is dirty.
 
 ## Coupled Joint-Block Moves
 

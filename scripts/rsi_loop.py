@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import hashlib
+import io
 import json
 import math
 import os
@@ -15,6 +16,8 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 from pathlib import Path
 
@@ -22,6 +25,8 @@ MODES = ("heal", "perf", "joint", "harden")
 DIRECTIONS = ("lower", "higher")
 MOVE_TYPES = ("keep", "narrow", "pivot")
 REVIEW_STATUSES = ("approved", "rejected", "degraded")
+FINDING_SEVERITIES = ("P0", "P1", "P2")
+FINDING_STATUSES = ("open", "fixed", "deferred", "wontfix")
 SAFE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,47}$")
 NUMBER_RE = re.compile(r"[-+]?(?:\d+\.\d+|\d+\.?|\.\d+)(?:[eE][-+]?\d+)?")
 LOG_TAIL_CHARS = 2000
@@ -2001,6 +2006,319 @@ def cmd_cleanup(args: argparse.Namespace) -> None:
     )
 
 
+def _extract_git_archive(repo_root: Path, commit_sha: str, dest_dir: Path) -> None:
+    proc = subprocess.run(
+        ["git", "archive", "--format=tar", commit_sha],
+        cwd=str(repo_root),
+        capture_output=True,
+        check=False,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise SystemExit(f"ERROR: git archive {commit_sha} failed: {err}")
+    dest_resolved = dest_dir.resolve()
+    with tarfile.open(fileobj=io.BytesIO(proc.stdout), mode="r:") as tf:
+        for member in tf.getmembers():
+            target = (dest_resolved / member.name).resolve()
+            if target != dest_resolved and dest_resolved not in target.parents:
+                raise SystemExit(f"ERROR: archive entry escapes destination: {member.name}")
+        if hasattr(tarfile, "tar_filter"):
+            tf.extractall(dest_resolved, filter="tar")
+        else:
+            tf.extractall(dest_resolved)
+
+
+def cmd_preflight(args: argparse.Namespace) -> None:
+    repo = Path(args.repo).expanduser().resolve()
+    if not repo.exists():
+        raise SystemExit(f"ERROR: repository does not exist: {repo}")
+    top_proc = run_git(repo, ["rev-parse", "--show-toplevel"])
+    repo_root = Path(top_proc.stdout.strip()).resolve()
+    ref = args.ref or "HEAD"
+    commit_sha = run_git(repo_root, ["rev-parse", "--verify", f"{ref}^{{commit}}"]).stdout.strip()
+
+    dirty_proc = run_git(repo_root, ["status", "--porcelain", "-z"], check=False)
+    modified_files: list[str] = []
+    untracked_files: list[str] = []
+    for rec in dirty_proc.stdout.split("\0"):
+        if not rec or len(rec) < 4:
+            continue
+        code = rec[:2]
+        rel = rec[3:]
+        if _is_ignored_artifact_path(rel) or rel.rstrip("/") == ".super-rsi":
+            continue
+        if code == "??":
+            untracked_files.append(rel)
+        else:
+            modified_files.append(rel)
+
+    errors: list[str] = []
+    warnings: list[str] = []
+    if modified_files or untracked_files:
+        msg = (
+            f"primary_worktree_dirty: {len(modified_files)} modified and {len(untracked_files)} untracked path(s) "
+            f"are excluded from clean git archive ({commit_sha[:8]})"
+        )
+        if args.fail_on_dirty:
+            errors.append(msg)
+        else:
+            warnings.append(msg)
+
+    missing_paths: list[str] = []
+    setup_result: dict[str, object] | None = None
+    command_results: list[dict[str, object]] = []
+
+    with tempfile.TemporaryDirectory(prefix="super-rsi-preflight-") as tmp:
+        clean_dir = Path(tmp) / "tree"
+        clean_dir.mkdir(parents=True, exist_ok=True)
+        _extract_git_archive(repo_root, commit_sha, clean_dir)
+
+        for req_path in args.require_path or []:
+            norm_rel, target = resolve_contained_path(clean_dir, req_path)
+            if not target.exists():
+                missing_paths.append(norm_rel)
+                errors.append(f"missing_required_path: '{norm_rel}' is not committed in {ref} ({commit_sha[:8]})")
+
+        if args.setup_cmd and not missing_paths:
+            t0 = time.monotonic()
+            s_proc = run_shell_cmd(clean_dir, args.setup_cmd, timeout=args.timeout)
+            elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+            setup_result = {
+                "cmd": args.setup_cmd,
+                "returncode": s_proc.returncode,
+                "duration_ms": elapsed_ms,
+                "tail": _cmd_tail(s_proc, LOG_TAIL_CHARS) if s_proc.returncode != 0 else "",
+            }
+            if s_proc.returncode != 0:
+                errors.append(f"setup_cmd_failed: exit {s_proc.returncode}")
+
+        if not (setup_result and setup_result["returncode"] != 0):
+            for cmd in args.cmd or []:
+                t0 = time.monotonic()
+                proc = run_shell_cmd(clean_dir, cmd, timeout=args.timeout)
+                elapsed_ms = round((time.monotonic() - t0) * 1000.0, 2)
+                command_results.append(
+                    {
+                        "cmd": cmd,
+                        "returncode": proc.returncode,
+                        "duration_ms": elapsed_ms,
+                        "tail": _cmd_tail(proc, LOG_TAIL_CHARS) if proc.returncode != 0 else "",
+                    }
+                )
+                if proc.returncode != 0:
+                    errors.append(f"preflight_cmd_failed: '{cmd}' exited {proc.returncode}")
+
+    passed = not errors
+    payload: dict[str, object] = {
+        "repo_root": str(repo_root),
+        "ref": ref,
+        "commit_sha": commit_sha,
+        "passed": passed,
+        "modified_files": modified_files,
+        "untracked_files": untracked_files,
+        "missing_required_paths": missing_paths,
+        "setup_result": setup_result,
+        "command_results": command_results,
+        "warnings": warnings,
+        "errors": errors,
+    }
+
+    if args.json:
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+    else:
+        print(f"Super RSI Preflight ({repo_root.name} @ {ref} {commit_sha[:8]}): {'PASS' if passed else 'FAIL'}")
+        for w in warnings:
+            print(f"- warning: {w}")
+        if missing_paths:
+            print(f"- missing committed paths: {', '.join(missing_paths)}")
+        for cr in command_results:
+            st = "OK" if cr["returncode"] == 0 else f"FAIL (exit {cr['returncode']})"
+            print(f"- cmd [{st}] ({cr['duration_ms']} ms): {cr['cmd']}")
+        for e in errors:
+            print(f"- error: {e}")
+
+    if not passed:
+        raise SystemExit(1)
+
+
+def _resolve_ledger_paths(repo_arg: str, custom_ledger: str | None) -> tuple[Path, Path, Path]:
+    repo = Path(repo_arg).expanduser().resolve()
+    if not repo.exists():
+        raise SystemExit(f"ERROR: repository does not exist: {repo}")
+    top_proc = run_git(repo, ["rev-parse", "--show-toplevel"])
+    repo_root = Path(top_proc.stdout.strip()).resolve()
+    if custom_ledger:
+        json_path = Path(custom_ledger).expanduser().resolve()
+    else:
+        json_path = (repo_root / ".super-rsi" / "findings.json").resolve()
+        _ensure_git_info_exclude(repo_root, ".super-rsi/")
+    md_path = json_path.with_suffix(".md")
+    return repo_root, json_path, md_path
+
+
+def _load_ledger(json_path: Path, repo_root: Path) -> dict[str, object]:
+    if not json_path.exists():
+        return {"schema_version": 1, "repo_root": str(repo_root), "updated_at": utc_now(), "findings": []}
+    data = json.loads(json_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
+        raise SystemExit(f"ERROR: corrupted findings ledger: {json_path}")
+    return data
+
+
+def _render_findings_markdown(ledger: dict[str, object]) -> str:
+    findings = ledger.get("findings", [])
+    assert isinstance(findings, list)
+    counts = {st: 0 for st in FINDING_STATUSES}
+    for item in findings:
+        if isinstance(item, dict):
+            st = str(item.get("status", "open"))
+            counts[st] = counts.get(st, 0) + 1
+
+    lines = [
+        "# Super RSI Findings Ledger",
+        "",
+        f"- Updated: `{ledger.get('updated_at', '')}`",
+        f"- Summary: `open={counts['open']}` · `fixed={counts['fixed']}` · `deferred={counts['deferred']}` · `wontfix={counts['wontfix']}`",
+        "",
+    ]
+
+    groups = (
+        ("Open Findings (Action Required / Next Round Targets)", "open"),
+        ("Deferred Findings", "deferred"),
+        ("Fixed Findings", "fixed"),
+        ("Won't-Fix & Product Decisions (Do Not Re-Flag)", "wontfix"),
+    )
+    for title, status_key in groups:
+        matched = [f for f in findings if isinstance(f, dict) and f.get("status") == status_key]
+        lines.append(f"## {title}")
+        lines.append("")
+        if not matched:
+            lines.append("_None._")
+            lines.append("")
+            continue
+        lines.append("| ID | Severity | Subsystem | Summary | Evidence / Rationale | Ref |")
+        lines.append("| --- | --- | --- | --- | --- | --- |")
+        for f in matched:
+            fid = str(f.get("id", ""))
+            sev = str(f.get("severity", ""))
+            sub = str(f.get("subsystem", "")).replace("|", "/")
+            summ = str(f.get("summary", "")).replace("|", "/")
+            ev_parts = []
+            if f.get("evidence"):
+                ev_parts.append(str(f["evidence"]).replace("|", "/"))
+            if f.get("rationale"):
+                ev_parts.append(f"Rationale: {str(f['rationale']).replace('|', '/')}")
+            ev = " ; ".join(ev_parts) or "—"
+            ref = str(f.get("resolved_sha") or f.get("introduced_sha") or "—")[:8]
+            lines.append(f"| `{fid}` | **{sev}** | `{sub}` | {summ} | {ev} | `{ref}` |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _save_ledger(json_path: Path, md_path: Path, ledger: dict[str, object]) -> None:
+    ledger["updated_at"] = utc_now()
+    json_path.parent.mkdir(parents=True, exist_ok=True)
+    json_path.write_text(json.dumps(ledger, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    md_path.write_text(_render_findings_markdown(ledger), encoding="utf-8")
+
+
+def cmd_finding(args: argparse.Namespace) -> None:
+    repo_root, json_path, md_path = _resolve_ledger_paths(args.repo, args.ledger)
+    ledger = _load_ledger(json_path, repo_root)
+    findings = ledger["findings"]
+    assert isinstance(findings, list)
+
+    action = args.finding_action
+    if action == "add":
+        if args.id:
+            fid = args.id.strip()
+            if any(isinstance(f, dict) and f.get("id") == fid for f in findings):
+                raise SystemExit(f"ERROR: finding id '{fid}' already exists; use 'finding update' instead")
+        else:
+            existing_nums = []
+            for f in findings:
+                if isinstance(f, dict):
+                    m = re.fullmatch(r"F-(\d+)", str(f.get("id", "")))
+                    if m:
+                        existing_nums.append(int(m.group(1)))
+            fid = f"F-{(max(existing_nums) + 1) if existing_nums else 1:03d}"
+
+        head_sha = args.sha or run_git(repo_root, ["rev-parse", "HEAD"], check=False).stdout.strip()
+        record: dict[str, object] = {
+            "id": fid,
+            "severity": args.severity,
+            "status": args.status,
+            "subsystem": args.subsystem.strip(),
+            "summary": args.summary.strip(),
+            "evidence": args.evidence.strip(),
+            "rationale": args.rationale.strip(),
+            "first_seen_round": args.round,
+            "introduced_sha": head_sha or None,
+            "resolved_sha": head_sha if args.status == "fixed" else None,
+            "created_at": utc_now(),
+            "updated_at": utc_now(),
+        }
+        findings.append(record)
+        _save_ledger(json_path, md_path, ledger)
+        print(json.dumps({"finding": record, "ledger_json": str(json_path), "ledger_md": str(md_path)}, ensure_ascii=False, indent=2))
+        return
+
+    if action == "update":
+        target_rec: dict[str, object] | None = None
+        for f in findings:
+            if isinstance(f, dict) and f.get("id") == args.id:
+                target_rec = f
+                break
+        if target_rec is None:
+            raise SystemExit(f"ERROR: finding id '{args.id}' not found in {json_path}")
+        if args.status is not None:
+            target_rec["status"] = args.status
+        if args.severity is not None:
+            target_rec["severity"] = args.severity
+        if args.summary is not None:
+            target_rec["summary"] = args.summary.strip()
+        if args.evidence is not None:
+            target_rec["evidence"] = args.evidence.strip()
+        if args.rationale is not None:
+            target_rec["rationale"] = args.rationale.strip()
+        if args.resolved_sha is not None:
+            target_rec["resolved_sha"] = args.resolved_sha.strip()
+        elif args.status == "fixed" and not target_rec.get("resolved_sha"):
+            target_rec["resolved_sha"] = run_git(repo_root, ["rev-parse", "HEAD"], check=False).stdout.strip() or None
+        target_rec["updated_at"] = utc_now()
+        _save_ledger(json_path, md_path, ledger)
+        print(json.dumps({"finding": target_rec, "ledger_json": str(json_path), "ledger_md": str(md_path)}, ensure_ascii=False, indent=2))
+        return
+
+    if action == "render":
+        _save_ledger(json_path, md_path, ledger)
+        print(json.dumps({"ledger_json": str(json_path), "ledger_md": str(md_path), "count": len(findings)}, ensure_ascii=False, indent=2))
+        return
+
+    # action == "list"
+    filtered = []
+    for f in findings:
+        if not isinstance(f, dict):
+            continue
+        if args.status != "all" and f.get("status") != args.status:
+            continue
+        if args.severity and f.get("severity") != args.severity:
+            continue
+        if args.subsystem and str(f.get("subsystem", "")).lower() != args.subsystem.strip().lower():
+            continue
+        filtered.append(f)
+
+    if args.json:
+        print(json.dumps({"count": len(filtered), "findings": filtered, "ledger_md": str(md_path)}, ensure_ascii=False, indent=2))
+    else:
+        print(f"Super RSI Findings ({len(filtered)} matching, ledger={md_path}):")
+        if not filtered:
+            print("- (none)")
+        for f in filtered:
+            rat = f" | rationale: {f['rationale']}" if f.get("rationale") else ""
+            print(f"- [{f['id']}] ({f['severity']} / {f['status']}) [{f['subsystem']}] {f['summary']}{rat}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -2126,6 +2444,60 @@ def build_parser() -> argparse.ArgumentParser:
     p_doc.add_argument("repo")
     p_doc.add_argument("--json", action="store_true")
     p_doc.set_defaults(func=cmd_doctor)
+
+    p_pre = sub.add_parser("preflight", help="export a clean git archive tree and run build/test/asset release checks")
+    p_pre.add_argument("repo")
+    p_pre.add_argument("--ref", default="HEAD", help="git ref/commit to export via git archive")
+    p_pre.add_argument("--setup-cmd", help="optional dependency install/bootstrap command inside clean archive")
+    p_pre.add_argument("--cmd", action="append", default=[], help="verification command to run in clean archive (repeatable)")
+    p_pre.add_argument("--require-path", action="append", default=[], help="relative path that must exist in committed archive (repeatable)")
+    p_pre.add_argument("--timeout", type=int, default=300)
+    p_pre.add_argument("--fail-on-dirty", action="store_true", help="fail if primary working tree has modified or untracked files")
+    p_pre.add_argument("--json", action="store_true")
+    p_pre.set_defaults(func=cmd_preflight)
+
+    p_find = sub.add_parser("finding", help="manage lightweight cross-round findings ledger (.super-rsi/findings.json & .md)")
+    f_sub = p_find.add_subparsers(dest="finding_action", required=True)
+
+    pf_add = f_sub.add_parser("add", help="record a new P0/P1/P2 finding or product decision")
+    pf_add.add_argument("repo")
+    pf_add.add_argument("--severity", choices=FINDING_SEVERITIES, required=True)
+    pf_add.add_argument("--subsystem", required=True)
+    pf_add.add_argument("--summary", required=True)
+    pf_add.add_argument("--evidence", default="")
+    pf_add.add_argument("--status", choices=FINDING_STATUSES, default="open")
+    pf_add.add_argument("--rationale", default="")
+    pf_add.add_argument("--id")
+    pf_add.add_argument("--round", type=int, default=None)
+    pf_add.add_argument("--sha")
+    pf_add.add_argument("--ledger")
+    pf_add.set_defaults(func=cmd_finding)
+
+    pf_upd = f_sub.add_parser("update", help="update status, evidence, or rationale of an existing finding")
+    pf_upd.add_argument("repo")
+    pf_upd.add_argument("--id", required=True)
+    pf_upd.add_argument("--status", choices=FINDING_STATUSES)
+    pf_upd.add_argument("--severity", choices=FINDING_SEVERITIES)
+    pf_upd.add_argument("--summary")
+    pf_upd.add_argument("--evidence")
+    pf_upd.add_argument("--rationale")
+    pf_upd.add_argument("--resolved-sha")
+    pf_upd.add_argument("--ledger")
+    pf_upd.set_defaults(func=cmd_finding)
+
+    pf_ls = f_sub.add_parser("list", help="list findings filtered by status, severity, or subsystem")
+    pf_ls.add_argument("repo")
+    pf_ls.add_argument("--status", choices=("all", *FINDING_STATUSES), default="all")
+    pf_ls.add_argument("--severity", choices=FINDING_SEVERITIES)
+    pf_ls.add_argument("--subsystem")
+    pf_ls.add_argument("--ledger")
+    pf_ls.add_argument("--json", action="store_true")
+    pf_ls.set_defaults(func=cmd_finding)
+
+    pf_ren = f_sub.add_parser("render", help="re-render .super-rsi/findings.md from findings.json")
+    pf_ren.add_argument("repo")
+    pf_ren.add_argument("--ledger")
+    pf_ren.set_defaults(func=cmd_finding)
 
     p_clean = sub.add_parser("cleanup", help="remove isolated worktrees, temporary RSI branches, and run artifacts")
     p_clean.add_argument("run_dir")

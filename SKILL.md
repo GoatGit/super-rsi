@@ -13,7 +13,25 @@ Two symmetric failures break naive self-improvement loops: **reward hacking** (w
 
 Conceptual basis: the anti-sycophancy decision-optimization paper `如何拒绝AI谄媚人类.md` (`super-survey`), transferring Stackelberg bilevel incentive alignment, non-compensatory feasible set `F(C)`, primal column generation vs. dual cutting-plane separation, trust-region null-step rollback, proximal anti-chattering, and three-exit optimal stopping into verifiable software engineering.
 
-## Operating Order
+## Two-Track Execution
+
+Choose the track that matches the risk and workflow cost so daily iterations never bypass verification:
+
+### Track A — Full Verified Track (`heal` / `perf` / `joint` / `harden`)
+
+Use for performance tuning (requires multi-run Bootstrap 95% CI), stubborn/flaky bugs, core algorithm hardening, or risky refactors. Enforces full Stackelberg isolation (`git worktree` + SHA-256 frozen harness + rolling frontier + hard null-step rollback) via the 7-step Operating Order below.
+
+### Track B — Quick Track (`audit-fix`)
+
+Use for routine module polishing, multi-bug audit cleanup, UI/backend hardening passes, and pre-release checks where worktree setup and numeric `pred_gain` quantification create friction. Skips `init` worktrees and `pred_gain`, **but enforces 5 non-negotiable guardrails**:
+
+1. **Ledger + Dual-Track Read-Only Adversarial Review**: Run `rsi_loop.py finding list <repo> --status open` (and check `wontfix` entries so settled product decisions are not re-flagged), then split read-only review across independent lenses (e.g., backend/runtime vs. frontend/UI or core vs. packaging) using `references/adversarial-probes.md` (including platform/async/cold-start red-line probes). Never edit before evidence is recorded.
+2. **Persist Findings**: Record `P0`/`P1`/`P2` issues and `deferred`/`wontfix` rationale via `rsi_loop.py finding add/update` (`.super-rsi/findings.json` + `.super-rsi/findings.md`).
+3. **Targeted Fix + Mandatory Regression Tests**: Fix prioritized `P0`/`P1` findings and add a deterministic regression test for each; never weaken existing assertions or swallow errors.
+4. **Re-Review & Honest Boundary Disclosure**: Re-review the final diff, mark closed items `fixed`, and explicitly disclose any unrun checks or environment limits.
+5. **Clean-Tree Release Preflight**: Before merging or releasing, run `rsi_loop.py preflight <repo> --cmd "<build>" --cmd "<test>" [--require-path ...]` to execute checks inside a clean `git archive HEAD` snapshot—100% blocking forgotten untracked files or missing release assets masked by a dirty local checkout.
+
+## Operating Order (Full Verified Track)
 
 Execute each iteration strictly in this non-commutative order. Writing a patch before freezing constraints and capturing baseline evidence is invalid.
 
@@ -69,6 +87,10 @@ python3 <skill-dir>/scripts/rsi_loop.py record-review <run-dir> --status approve
 python3 <skill-dir>/scripts/rsi_loop.py status <run-dir> --json
 python3 <skill-dir>/scripts/rsi_loop.py report <run-dir> [--pr-markdown]
 python3 <skill-dir>/scripts/rsi_loop.py cleanup <run-dir> [--keep-branch main] [--keep-logs]
+python3 <skill-dir>/scripts/rsi_loop.py preflight <repo> [--ref HEAD] [--setup-cmd "..."] --cmd "vite build" --cmd "cargo check" [--require-path src/whats-new/2.0.0.json] [--fail-on-dirty]
+python3 <skill-dir>/scripts/rsi_loop.py finding add <repo> --severity P0 --subsystem macos --summary "NSOpenPanel called off main thread" --evidence "src/dialog.rs:42"
+python3 <skill-dir>/scripts/rsi_loop.py finding list <repo> --status open
+python3 <skill-dir>/scripts/rsi_loop.py finding update <repo> --id F-001 --status fixed --evidence "dispatched to main queue + regression test"
 ```
 
 ## Hard Rules
